@@ -484,21 +484,42 @@ void Hes_Apu::live_refresh()
 	if ( live_period && !(song.control & 0x40) && !(song.noise & 0x80) )
 		osc_gains( song.note_on ? (song.control & 0x1F) : song.note_max, song.balance, song.bal_snap, &left, &right );
 
-	if ( center_waves )
+	Blip_Buffer* out0 = live.chans [0]; // center
+	Blip_Buffer* out1 = 0;
+	if ( left != right )
+	{
+		out0 = live.chans [1]; // left
+		out1 = live.chans [2]; // right
+	}
+
+	if ( out0 != live.outputs [0] || out1 != live.outputs [1] )
+	{
+		// The oscillator moves to other buffers (center <-> left/right, e.g. a panned voice's
+		// volume going to 0 on release). What it left in the old buffers has to be brought back to
+		// zero there, the way live_set() does for the song voice: Stereo_Buffer adds the center
+		// buffer to both sides, so a level stranded in left/right while the ramp to zero goes
+		// into center leaves the opposite side with a step. The new buffers start from level 0.
+		for ( int k = 0; k < 2; k++ )
+		{
+			int level = live.last_amp [k] - live.volume [k] * 16;
+			if ( live.outputs [k] && level )
+			{
+				synth.offset( live.last_time, -level, live.outputs [k] );
+				live.outputs [k]->set_modified();
+			}
+		}
+		live.last_amp [0] = left  * 16;
+		live.last_amp [1] = right * 16;
+	}
+	else if ( center_waves )
 	{
 		live.last_amp [0] += (left  - live.volume [0]) * 16;
 		live.last_amp [1] += (right - live.volume [1]) * 16;
 	}
 	live.volume [0] = left;
 	live.volume [1] = right;
-
-	live.outputs [0] = live.chans [0]; // center
-	live.outputs [1] = 0;
-	if ( left != right )
-	{
-		live.outputs [0] = live.chans [1]; // left
-		live.outputs [1] = live.chans [2]; // right
-	}
+	live.outputs [0] = out0;
+	live.outputs [1] = out1;
 }
 
 // Silence the live oscillator: it ramps what it put in the real buffers back to zero at time 0 of

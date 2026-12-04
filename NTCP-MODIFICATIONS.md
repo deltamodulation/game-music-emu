@@ -1311,6 +1311,13 @@ phase / noise LFSR logic and every public structure are untouched):
   the voice it replaces.)
 - A DDA or noise voice is not replaced: the live oscillator is silent while the
   song voice has DDA mode (`$804` bit 6) or noise (`$807` bit 7) on.
+- When the live oscillator's outputs change (center <-> left/right, e.g. a
+  panned voice whose volume goes to 0 on release or when the song voice turns to
+  DDA), `live_refresh` first brings what it left in the old buffers back to
+  zero there and restarts the new buffers from level 0, the way `live_set` does
+  for the song voice. Without it the ramp to zero goes to the center buffer only
+  and a step of the other side's amplitude is left on the side that was not
+  sounding (found in review, Round 1 of nt-chiptune-player PR 2397).
 - `Hes_Emu`: `mute_sink_` (allocated in `load_` with the main buffer's sample
   and clock rate, 1000 ms; cleared after every frame), `set_live_note`,
   `set_voice` keeps the live oscillator on the unmuted buffers when the mute
