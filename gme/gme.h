@@ -6,6 +6,7 @@
 /* Modified 2026-09-28 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md */
 /* Modified 2026-09-17 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md */
 /* Modified 2026-09-18 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md */
+/* Modified 2026-12-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md */
 /* Modified 2026-11-05 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md */
 /* Modified 2026-11-11 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md */
 
@@ -244,6 +245,24 @@ and changes nothing for callers that ignore it.
 Not thread-safe: call only from the same thread as gme_play(), and not
 concurrently with one. */
 BLARGG_EXPORT gme_err_t gme_hes_set_observe_interval_ms( Music_Emu*, int msec );
+
+/* nt-chiptune-player fork addition (Issue #2391 / ADR 0161): play one voice of a HES by hand
+(the play mode). `index` = the voice (0 <= index < gme_voice_count()) whose song output is
+silenced and replaced; -1 = none (the song voice sounds again from its next note on). `period`
+= the 12-bit PSG period the replacement plays (0 = silent; the frequency is
+7159091 / (64 * period) Hz, the same formula the channel state's `period` uses). The
+replacement plays the song voice's own wave memory, pan and volume (the volume of its last
+note while the song voice rests), so it changes pitch only; it is silent while the song voice
+is in DDA or noise mode. The song voice keeps running exactly as if it were audible, and is
+not affected by gme_mute_voices: the replacement ignores the mute mask, which stays in force
+for the song voice. Without a call, or with index -1 from the start, output is bit-identical to
+upstream. Returns an error string if `me` is not a HES emulator or an argument is out of range.
+
+Not thread-safe: call only from the same thread as gme_play(), and only between gme_play()
+calls. It takes effect from the next block the emulator synthesizes (blocks already queued in
+the output buffer are played first; see gme_hes_set_observe_interval_ms), and is reset by
+gme_start_track. */
+BLARGG_EXPORT gme_err_t gme_hes_set_live_note( Music_Emu*, int index, int period );
 
 /* nt-chiptune-player fork addition (Issue #558; same rationale/ADR 0023 as
 gme_hes_channel_state above): read-only per-channel state snapshot for the NSF

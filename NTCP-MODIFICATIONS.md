@@ -1264,6 +1264,79 @@ the top of the modified file.
 
 Files touched: `gme/Sap_Cpu.cpp`, `NTCP-MODIFICATIONS.md`.
 
+### 2026-12-04 -- HES: play one voice by hand (the "live note" of the play mode) (nt-chiptune-player#2391)
+
+Behavior-changing patch in `Hes_Apu` / `Hes_Emu` with one new C API function,
+`gme_hes_set_live_note( Music_Emu*, int index, int period )`. It lets the host
+replace the pitch of one PSG voice by hand: the song voice `index` stops being
+heard, and an extra oscillator plays `period` (the 12-bit PSG period, 0 =
+silent) in its place. **Not calling it, or calling it with `index` = -1 from the
+start, leaves the output bit-identical to upstream** (checked: `Golden`, the
+nt-chiptune-player output-version digests for HES and for VGM, which shares
+`Hes_Apu` through `gme_apu_*`, and the real-data golden table all unchanged).
+
+What changed (all in the files listed below; `Hes_Osc::run_until`, the wave
+phase / noise LFSR logic and every public structure are untouched):
+
+- `Hes_Apu` gains one extra oscillator `live_osc` (wave mode only). Each time it
+  runs it reads the *song voice's* wave memory, pan and volume and plays the
+  period the host gave. It writes to the voice's real (unmuted) output buffers
+  and ignores the mute mask.
+- The song voice is **not** disconnected. While it is selected, its output goes
+  to a discard buffer (`Hes_Emu::mute_sink_`, the same device as
+  `Nsf_Emu::mute_sink_`, Issue #812) instead of the real buffers, so it keeps
+  running exactly as if it were audible: its wave position still advances, so a
+  song that writes the wave memory while the voice sounds (`$806` writes land
+  at the oscillator's current position) writes the same slots it would have
+  written anyway. A voice that is muted stays frozen as in upstream (no output,
+  no sink).
+- When the live note moves away the song voice stays on the discard buffer
+  until its next note-on (`enabled` and a non-zero gain, false -> true), then
+  returns to its real output at the center-waves baseline.
+- The first part of `Hes_Apu::balance_changed` (the gain table and arithmetic)
+  moved into a file-scope `osc_gains` and the output routing into
+  `route_outputs`; the numbers and the choice of buffers are unchanged.
+  `balance_changed` also records per voice `note_on` / `note_max` (largest
+  volume of the last note) / `bal_snap` (the global balance at the last gain
+  computation); this is bookkeeping only and never reaches the output.
+- `Hes_Apu::write_data` is now a thin wrapper around the old body
+  (`write_data_`); the wrapper only does extra work while a live note is
+  selected. `end_frame` also advances `live_osc` while selected.
+- Volume of the live oscillator: the song voice's own channel volume while the
+  voice sounds, the largest volume of its last note while it rests; the pan and
+  the global balance are the song voice's, computed with the global balance of
+  the song voice's last gain computation. (Upstream recomputes only voice 0 when
+  `$801` is written -- an upstream quirk this patch deliberately does not fix,
+  because it changes the output of existing songs; the live oscillator follows
+  the voice it replaces.)
+- A DDA or noise voice is not replaced: the live oscillator is silent while the
+  song voice has DDA mode (`$804` bit 6) or noise (`$807` bit 7) on.
+- `Hes_Emu`: `mute_sink_` (allocated in `load_` with the main buffer's sample
+  and clock rate, 1000 ms; cleared after every frame), `set_live_note`,
+  `set_voice` keeps the live oscillator on the unmuted buffers when the mute
+  mask changes, `Hes_Apu::reset()` (via `start_track`) drops the live note.
+  `Classic_Emu` gains a `protected` `voice_buffers( index, ... )` that returns
+  the buffers `mute_voices_` hands to an audible voice.
+- The call takes effect from the next block the emulator synthesizes (blocks
+  already queued in the output buffer play first).
+- Pitch is given as a period, not a MIDI note: nt-chiptune-player converts
+  (`hes_detail::period_from_midi`), so there is one conversion, the one the
+  visualization uses.
+
+Classification (ADR 0023): not an addition-only change (existing function
+bodies are modified), not a memory-safety fix, not an upstream logic bug and not
+an NSF-specification fix. It changes behavior only for callers of the new
+entry point, like the NSF mute-sink patch (Issue #812), so it takes **no new
+classification** and the three conditions for behavior-changing patches apply:
+(i) the output of every call path that does not use the entry point is
+unchanged (see above), (ii) the submodule-bump tripwire table in
+`core/src/hes/hes_engine.h` lists it (L-40), (iii) this entry plus the dated
+LGPL-2.1 section 2(b) notice at the top of each modified file.
+
+Files touched: `gme/Hes_Apu.h`, `gme/Hes_Apu.cpp`, `gme/Hes_Emu.h`,
+`gme/Hes_Emu.cpp`, `gme/Classic_Emu.h`, `gme/Classic_Emu.cpp`, `gme/gme.h`,
+`gme/gme.exports`, `NTCP-MODIFICATIONS.md`.
+
 ## Known upstream bugs (not modified)
 
 Bugs found in upstream code during nt-chiptune-player development that this fork

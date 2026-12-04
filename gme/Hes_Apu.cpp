@@ -1,5 +1,5 @@
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
-// Modified 2026-08-17, 2026-08-19 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-08-17, 2026-08-19, 2026-12-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Hes_Apu.h"
 
@@ -34,6 +34,19 @@ Hes_Apu::Hes_Apu()
 	}
 	while ( osc != oscs );
 
+	// nt-chiptune-player fork addition (Issue #2391)
+	memset( &live_osc, 0, offsetof (Hes_Osc,outputs) );
+	live_osc.outputs [0] = 0;
+	live_osc.outputs [1] = 0;
+	live_osc.chans [0] = 0;
+	live_osc.chans [1] = 0;
+	live_osc.chans [2] = 0;
+	live_osc.noise_lfsr = 1;
+	live_ch = -1;
+	live_period = 0;
+	sink_mask = 0;
+	sink = 0;
+
 	reset();
 }
 
@@ -52,6 +65,25 @@ void Hes_Apu::reset()
 		osc->balance    = 0xFF;
 	}
 	while ( osc != oscs );
+
+	// nt-chiptune-player fork addition (Issue #2391): a restart drops the live note. Voices
+	// still routed to the sink go back to their real outputs; the volumes are 0 here, so
+	// this is the same routing balance_changed() would pick. Not reached (no change at all)
+	// unless a live note was used.
+	live_ch = -1;
+	live_period = 0;
+	memset( &live_osc, 0, offsetof (Hes_Osc,outputs) );
+	live_osc.outputs [0] = 0;
+	live_osc.outputs [1] = 0;
+	live_osc.noise_lfsr = 1;
+	if ( sink_mask )
+	{
+		unsigned mask = sink_mask;
+		sink_mask = 0;
+		for ( int i = 0; i < osc_count; i++ )
+			if ( mask >> i & 1 )
+				route_outputs( oscs [i] );
+	}
 }
 
 void Hes_Apu::osc_output( int index, Blip_Buffer* center, Blip_Buffer* left, Blip_Buffer* right )
@@ -181,41 +213,39 @@ void Hes_Osc::run_until( synth_t& synth_, blip_time_t end_time )
 	last_time = end_time;
 }
 
-void Hes_Apu::balance_changed( Hes_Osc& osc )
+// nt-chiptune-player fork addition (Issue #2391): the gain table and the gain computation of
+// balance_changed() moved out unchanged so the live oscillator computes its gain the same way.
+static short const log_table [32] = { // ~1.5 db per step
+	#define ENTRY( factor ) short (factor * Hes_Osc::amp_range / 31.0 + 0.5)
+	ENTRY( 0.000000 ),ENTRY( 0.005524 ),ENTRY( 0.006570 ),ENTRY( 0.007813 ),
+	ENTRY( 0.009291 ),ENTRY( 0.011049 ),ENTRY( 0.013139 ),ENTRY( 0.015625 ),
+	ENTRY( 0.018581 ),ENTRY( 0.022097 ),ENTRY( 0.026278 ),ENTRY( 0.031250 ),
+	ENTRY( 0.037163 ),ENTRY( 0.044194 ),ENTRY( 0.052556 ),ENTRY( 0.062500 ),
+	ENTRY( 0.074325 ),ENTRY( 0.088388 ),ENTRY( 0.105112 ),ENTRY( 0.125000 ),
+	ENTRY( 0.148651 ),ENTRY( 0.176777 ),ENTRY( 0.210224 ),ENTRY( 0.250000 ),
+	ENTRY( 0.297302 ),ENTRY( 0.353553 ),ENTRY( 0.420448 ),ENTRY( 0.500000 ),
+	ENTRY( 0.594604 ),ENTRY( 0.707107 ),ENTRY( 0.840896 ),ENTRY( 1.000000 ),
+	#undef ENTRY
+};
+
+static void osc_gains( int channel_volume, int osc_balance, int global_balance, int* left_out, int* right_out )
 {
-	static short const log_table [32] = { // ~1.5 db per step
-		#define ENTRY( factor ) short (factor * Hes_Osc::amp_range / 31.0 + 0.5)
-		ENTRY( 0.000000 ),ENTRY( 0.005524 ),ENTRY( 0.006570 ),ENTRY( 0.007813 ),
-		ENTRY( 0.009291 ),ENTRY( 0.011049 ),ENTRY( 0.013139 ),ENTRY( 0.015625 ),
-		ENTRY( 0.018581 ),ENTRY( 0.022097 ),ENTRY( 0.026278 ),ENTRY( 0.031250 ),
-		ENTRY( 0.037163 ),ENTRY( 0.044194 ),ENTRY( 0.052556 ),ENTRY( 0.062500 ),
-		ENTRY( 0.074325 ),ENTRY( 0.088388 ),ENTRY( 0.105112 ),ENTRY( 0.125000 ),
-		ENTRY( 0.148651 ),ENTRY( 0.176777 ),ENTRY( 0.210224 ),ENTRY( 0.250000 ),
-		ENTRY( 0.297302 ),ENTRY( 0.353553 ),ENTRY( 0.420448 ),ENTRY( 0.500000 ),
-		ENTRY( 0.594604 ),ENTRY( 0.707107 ),ENTRY( 0.840896 ),ENTRY( 1.000000 ),
-		#undef ENTRY
-	};
+	int vol = channel_volume - 0x1E * 2;
 
-	int vol = (osc.control & 0x1F) - 0x1E * 2;
-
-	int left  = vol + (osc.balance >> 3 & 0x1E) + (balance >> 3 & 0x1E);
+	int left  = vol + (osc_balance >> 3 & 0x1E) + (global_balance >> 3 & 0x1E);
 	if ( left  < 0 ) left  = 0;
 
-	int right = vol + (osc.balance << 1 & 0x1E) + (balance << 1 & 0x1E);
+	int right = vol + (osc_balance << 1 & 0x1E) + (global_balance << 1 & 0x1E);
 	if ( right < 0 ) right = 0;
 
-	left  = log_table [left ];
-	right = log_table [right];
+	*left_out  = log_table [left ];
+	*right_out = log_table [right];
+}
 
-	// optimizing for the common case of being centered also allows easy
-	// panning using Effects_Buffer
-	osc.outputs [0] = osc.chans [0]; // center
-	osc.outputs [1] = 0;
-	if ( left != right )
-	{
-		osc.outputs [0] = osc.chans [1]; // left
-		osc.outputs [1] = osc.chans [2]; // right
-	}
+void Hes_Apu::balance_changed( Hes_Osc& osc )
+{
+	int left, right;
+	osc_gains( osc.control & 0x1F, osc.balance, balance, &left, &right );
 
 	if ( center_waves )
 	{
@@ -225,9 +255,80 @@ void Hes_Apu::balance_changed( Hes_Osc& osc )
 
 	osc.volume [0] = left;
 	osc.volume [1] = right;
+	osc.bal_snap   = balance;
+
+	note_changed( osc );
+	route_outputs( osc );
+}
+
+// nt-chiptune-player fork addition (Issue #2391): the output routing that used to be inline in
+// balance_changed() (same choice: centered voices use the center buffer, panned ones left/right).
+// A voice in sink_mask writes into the sink instead -- but only where it would have had an
+// output at all, so a muted voice stays frozen exactly as upstream does.
+void Hes_Apu::route_outputs( Hes_Osc& osc )
+{
+	// optimizing for the common case of being centered also allows easy
+	// panning using Effects_Buffer
+	osc.outputs [0] = osc.chans [0]; // center
+	osc.outputs [1] = 0;
+	if ( osc.volume [0] != osc.volume [1] )
+	{
+		osc.outputs [0] = osc.chans [1]; // left
+		osc.outputs [1] = osc.chans [2]; // right
+	}
+
+	if ( sink_mask >> (&osc - oscs) & 1 )
+	{
+		if ( osc.outputs [0] ) osc.outputs [0] = sink;
+		if ( osc.outputs [1] ) osc.outputs [1] = sink;
+	}
+}
+
+// nt-chiptune-player fork addition (Issue #2391): note bookkeeping, run after every recomputation
+// of a voice's gain. `on` is the visualization's keyon. A voice whose output the live note took
+// away comes back at its next note (on goes false -> true), at the center-waves baseline so the
+// real buffer, which was brought to zero when the live note took the voice, sees a clean start.
+void Hes_Apu::note_changed( Hes_Osc& osc )
+{
+	bool on = (osc.control & 0x80) && (osc.volume [0] | osc.volume [1]);
+	if ( on )
+	{
+		if ( !osc.note_on )
+			osc.note_max = 0;
+		if ( (osc.control & 0x1F) > osc.note_max )
+			osc.note_max = (unsigned char) (osc.control & 0x1F);
+	}
+
+	if ( sink_mask )
+	{
+		int index = (int) (&osc - oscs);
+		if ( on && !osc.note_on && (sink_mask >> index & 1) && index != live_ch )
+		{
+			sink_mask &= ~(1u << index);
+			osc.last_amp [0] = osc.volume [0] * 16;
+			osc.last_amp [1] = osc.volume [1] * 16;
+		}
+	}
+
+	osc.note_on = on;
 }
 
 void Hes_Apu::write_data( blip_time_t time, int addr, int data )
+{
+	// nt-chiptune-player fork addition (Issue #2391): while a live note sounds, bring its
+	// oscillator up to `time` before a write that can change what it reads (the global balance,
+	// or anything of the voice it follows), and re-read afterwards. Otherwise upstream's path.
+	if ( live_ch >= 0 && addr != 0x800 && (addr == 0x801 || latch == live_ch) )
+	{
+		live_osc.run_until( synth, time );
+		write_data_( time, addr, data );
+		live_refresh();
+		return;
+	}
+	write_data_( time, addr, data );
+}
+
+void Hes_Apu::write_data_( blip_time_t time, int addr, int data )
 {
 	if ( addr == 0x800 )
 	{
@@ -334,4 +435,127 @@ void Hes_Apu::end_frame( blip_time_t end_time )
 		osc->last_time -= end_time;
 	}
 	while ( osc != oscs );
+
+	// nt-chiptune-player fork addition (Issue #2391)
+	if ( live_ch >= 0 )
+	{
+		if ( end_time > live_osc.last_time )
+			live_osc.run_until( synth, end_time );
+		live_osc.last_time -= end_time;
+	}
+}
+
+// nt-chiptune-player fork addition (Issue #2391 / ADR 0161): the live note. See Hes_Apu.h.
+
+void Hes_Apu::live_sink( Blip_Buffer* b )
+{
+	sink = b;
+}
+
+void Hes_Apu::live_output( Blip_Buffer* c, Blip_Buffer* l, Blip_Buffer* r )
+{
+	if ( live_ch < 0 )
+		return;
+	live_osc.chans [0] = c;
+	live_osc.chans [1] = l;
+	live_osc.chans [2] = r;
+	live_refresh();
+}
+
+// Re-read what the live oscillator follows from the song voice (wave memory, pan, volume) and
+// recompute its outputs. The oscillator is silent -- volume 0, which also ramps its output back
+// to zero on its next run -- while no key is down, or while the song voice is in DDA or noise
+// mode (its wave memory is not what the song plays then). Volume: the song's own while the
+// voice sounds; during a rest the largest volume of the last note (ADR 0161 decision 2).
+// The pan and the global balance are the song voice's, computed with the balance as it was when
+// the song voice's own gain was last computed (upstream refreshes only voice 0 on a $801 write,
+// so the other voices keep an older balance; the live note follows the voice it replaces).
+void Hes_Apu::live_refresh()
+{
+	Hes_Osc const& song = oscs [live_ch];
+	Hes_Osc& live = live_osc;
+
+	memcpy( live.wave, song.wave, sizeof live.wave );
+	live.period  = live_period;
+	live.control = 0x80; // enabled, wave mode
+	live.noise   = 0;
+
+	int left = 0, right = 0;
+	if ( live_period && !(song.control & 0x40) && !(song.noise & 0x80) )
+		osc_gains( song.note_on ? (song.control & 0x1F) : song.note_max, song.balance, song.bal_snap, &left, &right );
+
+	if ( center_waves )
+	{
+		live.last_amp [0] += (left  - live.volume [0]) * 16;
+		live.last_amp [1] += (right - live.volume [1]) * 16;
+	}
+	live.volume [0] = left;
+	live.volume [1] = right;
+
+	live.outputs [0] = live.chans [0]; // center
+	live.outputs [1] = 0;
+	if ( left != right )
+	{
+		live.outputs [0] = live.chans [1]; // left
+		live.outputs [1] = live.chans [2]; // right
+	}
+}
+
+// Silence the live oscillator: it ramps what it put in the real buffers back to zero at time 0 of
+// the next frame, then lets go. The song voice stays on the sink (see note_changed()).
+void Hes_Apu::live_stop()
+{
+	live_period = 0;
+	live_refresh();
+	live_osc.run_until( synth, 0 );
+	live_osc.outputs [0] = 0;
+	live_osc.outputs [1] = 0;
+	live_ch = -1;
+}
+
+void Hes_Apu::live_set( int index, int period, Blip_Buffer* c, Blip_Buffer* l, Blip_Buffer* r )
+{
+	if ( !sink )
+		index = -1;
+
+	if ( index == live_ch )
+	{
+		if ( index >= 0 )
+		{
+			live_period = period;
+			live_output( c, l, r );
+		}
+		return;
+	}
+
+	if ( live_ch >= 0 )
+		live_stop();
+	if ( index < 0 )
+		return;
+
+	Hes_Osc& song = oscs [index];
+	if ( !(sink_mask >> index & 1) )
+	{
+		// The song voice stops sounding: bring what it put in the real buffers back to zero
+		// (its level there is last_amp less the center-waves offset), then let it run on into
+		// the sink with the same state it would have had.
+		for ( int k = 0; k < 2; k++ )
+		{
+			int level = song.last_amp [k] - song.volume [k] * 16;
+			if ( song.outputs [k] && level )
+			{
+				synth.offset( song.last_time, -level, song.outputs [k] );
+				song.outputs [k]->set_modified();
+			}
+			song.last_amp [k] = song.volume [k] * 16;
+		}
+		sink_mask |= 1u << index;
+		route_outputs( song );
+	}
+
+	memset( &live_osc, 0, offsetof (Hes_Osc,outputs) );
+	live_osc.noise_lfsr = 1;
+	live_ch = index;
+	live_period = period;
+	live_output( c, l, r );
 }

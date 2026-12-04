@@ -1,7 +1,7 @@
 // Turbo Grafx 16 (PC Engine) PSG sound chip emulator
 
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
-// Modified 2026-08-17, 2026-08-19 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-08-17, 2026-08-19, 2026-12-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef HES_APU_H
 #define HES_APU_H
 
@@ -21,6 +21,15 @@ struct Hes_Osc
 	unsigned char balance;
 	unsigned char dac;
 	blip_time_t last_time;
+	// nt-chiptune-player fork addition (Issue #2391): bookkeeping for the live note (see
+	// Hes_Apu::live_set). Placed before `outputs` so Hes_Apu::reset() zeroes it.
+	// note_on = the voice sounded after its last balance_changed() (enabled and a non-zero
+	// gain: the same test as the visualization's keyon); note_max = the largest channel
+	// volume (control bits 4-0) seen during the current / last note; bal_snap = the global
+	// balance used the last time this voice's gain was computed.
+	unsigned char note_on;
+	unsigned char note_max;
+	int bal_snap;
 
 	Blip_Buffer* outputs [2];
 	Blip_Buffer* chans [3];
@@ -53,6 +62,18 @@ public:
 	// current raw state, for visualization (see gme_hes_channel_state in gme.h).
 	void get_osc_state( int index, gme_hes_channel_state_t* out ) const;
 
+	// nt-chiptune-player fork addition (Issue #2391 / ADR 0161): live note for the play mode.
+	// Voice `index` (-1 = none) is played by hand: its own oscillator keeps running exactly
+	// as before but into `sink` (a buffer nothing reads) instead of the real output, and an
+	// extra oscillator plays `period` (12-bit; 0 = silent) with the song voice's wave memory,
+	// pan and volume. See NTCP-MODIFICATIONS.md.
+	void live_sink( Blip_Buffer* );
+	int  live_channel() const { return live_ch; }
+	// Call between frames (the oscillators' time is 0 then). c/l/r = the voice's real
+	// (unmuted) output buffers.
+	void live_set( int index, int period, Blip_Buffer* c, Blip_Buffer* l, Blip_Buffer* r );
+	void live_output( Blip_Buffer* c, Blip_Buffer* l, Blip_Buffer* r );
+
 public:
 	Hes_Apu();
 private:
@@ -63,6 +84,20 @@ private:
 
 	void balance_changed( Hes_Osc& );
 	void recalc_chans();
+
+	// nt-chiptune-player fork addition (Issue #2391): live note state
+	Hes_Osc live_osc;     // the hand-played oscillator (always wave mode when running)
+	int live_ch;          // voice being played by hand, -1 = none
+	int live_period;      // its period, 0 = silent
+	unsigned sink_mask;   // voices whose output goes to `sink`: the live voice and voices
+	                      // waiting for their next note after the live note moved away
+	Blip_Buffer* sink;
+
+	void write_data_( blip_time_t, int addr, int data );
+	void route_outputs( Hes_Osc& );
+	void note_changed( Hes_Osc& );
+	void live_refresh();
+	void live_stop();
 };
 
 inline void Hes_Apu::volume( double v ) { synth.volume( 1.8 / osc_count / Hes_Osc::amp_range * v ); }

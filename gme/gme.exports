@@ -27,6 +27,7 @@ gme_free_info
 gme_gbs_channel_state
 gme_gbs_set_observe_interval_ms
 gme_hes_channel_state
+gme_hes_set_live_note
 gme_hes_set_observe_interval_ms
 gme_nsf_channel_state
 gme_nsf_set_observe_interval_ms

@@ -2,6 +2,7 @@
 
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
 // Modified 2026-09-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef CLASSIC_EMU_H
 #define CLASSIC_EMU_H
 
@@ -47,6 +48,11 @@ protected:
 	// Classic_Emu-derived format, and only the derived Hes_Emu re-exports it
 	// (see gme_hes_set_observe_interval_ms in gme.h).
 	blargg_err_t set_buffer_length_ms( int msec );
+
+	// nt-chiptune-player fork addition (Issue #2391): the output buffers voice `index` has when
+	// it is not muted (what mute_voices_() hands to set_voice() for an audible voice). All NULL
+	// if no buffer is set. `protected` for the same reason as set_buffer_length_ms above.
+	void voice_buffers( int index, Blip_Buffer** center, Blip_Buffer** left, Blip_Buffer** right ) const;
 };
 
 inline void Classic_Emu::set_buffer( Multi_Buffer* new_buf )

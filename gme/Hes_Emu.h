@@ -3,6 +3,7 @@
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
 // Modified 2026-08-17, 2026-08-19 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-09-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef HES_EMU_H
 #define HES_EMU_H
 
@@ -42,6 +43,10 @@ public:
 	// granularity, delegated to the Classic_Emu base (see
 	// gme_hes_set_observe_interval_ms in gme.h).
 	blargg_err_t set_observe_interval_ms( int msec ) { return set_buffer_length_ms( msec ); }
+
+	// nt-chiptune-player fork addition (Issue #2391 / ADR 0161): live note for the play mode,
+	// delegated to the APU (see gme_hes_set_live_note in gme.h).
+	blargg_err_t set_live_note( int index, int period );
 
 public:
 	Hes_Emu();
@@ -94,6 +99,10 @@ private:
 	} irq;
 
 	void recalc_timer_load();
+
+	// nt-chiptune-player fork addition (Issue #2391): where the voice that is being played by
+	// hand writes its own (silenced) output; cleared after every frame like Nsf_Emu::mute_sink_.
+	Blip_Buffer mute_sink_;
 
 	// large items
 	Hes_Apu apu;

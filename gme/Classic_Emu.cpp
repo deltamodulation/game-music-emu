@@ -1,5 +1,6 @@
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
 // Modified 2026-09-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Classic_Emu.h"
 
@@ -75,6 +76,18 @@ blargg_err_t Classic_Emu::set_buffer_length_ms( int msec )
 	if ( !buf )
 		return "Buffer not allocated yet";
 	return buf->set_sample_rate( sample_rate(), msec );
+}
+
+// nt-chiptune-player fork addition (Issue #2391): see Classic_Emu.h. Same lookup as mute_voices_().
+void Classic_Emu::voice_buffers( int index, Blip_Buffer** center, Blip_Buffer** left, Blip_Buffer** right ) const
+{
+	*center = *left = *right = 0;
+	if ( !buf )
+		return;
+	Multi_Buffer::channel_t ch = buf->channel( index, (voice_types ? voice_types [index] : 0) );
+	*center = ch.center;
+	*left   = ch.left;
+	*right  = ch.right;
 }
 
 blargg_err_t Classic_Emu::set_multi_channel ( bool is_enabled )

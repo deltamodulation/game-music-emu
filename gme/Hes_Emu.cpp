@@ -1,6 +1,7 @@
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
 // Modified 2026-08-17, 2026-08-19 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-09-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Hes_Emu.h"
 
@@ -192,7 +193,15 @@ blargg_err_t Hes_Emu::load_( Data_Reader& in )
 
 	apu.volume( gain() );
 
-	return setup_buffer( 7159091 );
+	RETURN_ERR( setup_buffer( 7159091 ) );
+
+	// nt-chiptune-player fork addition (Issue #2391): the sink for the voice that is being played
+	// by hand. Same sample rate and clock as the main buffer; 1000 ms is the longest frame
+	// run_clocks() can be asked for (Classic_Emu::set_buffer_length_ms() accepts up to that).
+	RETURN_ERR( mute_sink_.set_sample_rate( sample_rate(), 1000 ) );
+	mute_sink_.clock_rate( 7159091 );
+	apu.live_sink( &mute_sink_ );
+	return 0;
 }
 
 void Hes_Emu::update_eq( blip_eq_t const& eq )
@@ -203,6 +212,30 @@ void Hes_Emu::update_eq( blip_eq_t const& eq )
 void Hes_Emu::set_voice( int i, Blip_Buffer* center, Blip_Buffer* left, Blip_Buffer* right )
 {
 	apu.osc_output( i, center, left, right );
+
+	// nt-chiptune-player fork addition (Issue #2391): the voice played by hand ignores the mute
+	// mask, so it follows the buffers the voice has when audible (they can change on a remute).
+	if ( apu.live_channel() == i )
+	{
+		voice_buffers( i, &center, &left, &right );
+		apu.live_output( center, left, right );
+	}
+}
+
+// nt-chiptune-player fork addition (Issue #2391): see gme_hes_set_live_note in gme.h.
+blargg_err_t Hes_Emu::set_live_note( int index, int period )
+{
+	if ( index < -1 || index >= Hes_Apu::osc_count )
+		return "Voice index out of range";
+	if ( period < 0 || period > 0xFFF )
+		return "Period out of range";
+	Blip_Buffer* center = 0;
+	Blip_Buffer* left   = 0;
+	Blip_Buffer* right  = 0;
+	if ( index >= 0 )
+		voice_buffers( index, &center, &left, &right );
+	apu.live_set( index, period, center, left, right );
+	return 0;
 }
 
 // Emulation
@@ -227,6 +260,7 @@ blargg_err_t Hes_Emu::start_track_( int track )
 	memset( sgx, 0, sizeof sgx );
 
 	apu.reset();
+	mute_sink_.clear(); // nt-chiptune-player fork addition (Issue #2391)
 	adpcm.reset();
 	cpu::reset();
 
@@ -549,6 +583,11 @@ blargg_err_t Hes_Emu::run_clocks( blip_time_t& duration_, int )
 	apu.end_frame( duration );
 	adpcm.end_frame( duration );
 
+	// nt-chiptune-player fork addition (Issue #2391): drop what the voice played by hand wrote
+	// into mute_sink_ (nothing reads it). See Nsf_Emu::run_clocks (Issue #812).
+	if ( mute_sink_.clear_modified() )
+		mute_sink_.clear();
+
 	return 0;
 }
 
@@ -581,4 +620,15 @@ extern "C" BLARGG_EXPORT gme_err_t gme_hes_set_observe_interval_ms( Music_Emu* m
 	if ( me->type() != Hes_Emu::static_type() )
 		return "Not a HES emulator";
 	return static_cast<Hes_Emu*>( me )->set_observe_interval_ms( msec );
+}
+
+// nt-chiptune-player fork addition (Issue #2391 / ADR 0161): C API for gme_hes_set_live_note
+// (declared in gme.h). Same type check as the accessors above.
+extern "C" BLARGG_EXPORT gme_err_t gme_hes_set_live_note( Music_Emu* me, int index, int period )
+{
+	if ( !me )
+		return "NULL parameter";
+	if ( me->type() != Hes_Emu::static_type() )
+		return "Not a HES emulator";
+	return static_cast<Hes_Emu*>( me )->set_live_note( index, period );
 }
