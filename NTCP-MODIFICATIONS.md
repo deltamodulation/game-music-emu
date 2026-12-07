@@ -1393,6 +1393,13 @@ length / linear counters and every public structure are untouched):
   `$4001` is "negate, disabled"). The live triangle always sounds while it has a
   non-zero period (length and linear counters held at 1, `$4015` ignored); on
   release its output step returns to 0.
+- The live oscillators' `reg_written` flags are cleared in the constructor and
+  every time `live_set` takes a square voice. Upstream never clears them (the
+  song oscillators get them from the register writes in `reset()`), and
+  `live_sq.clock_envelope()` reads `reg_written [3]` on every frame step while a
+  square voice is selected, also before anything is played (period 0). Without
+  this it read an uninitialized `bool` (found by the UndefinedBehaviorSanitizer
+  in review, Round 2 of nt-chiptune-player PR 2460).
 - Bookkeeping (`notes`: keyon, any note so far, largest volume and control
   register of the last note per voice) is updated after every register write
   and frame-sequencer step; it never reaches the output on its own.

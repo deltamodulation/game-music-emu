@@ -32,6 +32,10 @@ Nes_Apu::Nes_Apu() :
 	sink = NULL;
 	live_sq.output = NULL;
 	live_tri.output = NULL;
+	// upstream never clears reg_written (the song oscillators get it from the register writes
+	// in reset()); the live oscillators do not go through them.
+	memset( live_sq.reg_written, 0, sizeof live_sq.reg_written );
+	memset( live_tri.reg_written, 0, sizeof live_tri.reg_written );
 	memset( notes, 0, sizeof notes );
 
 	tempo_ = 1.0;
@@ -733,6 +737,9 @@ void Nes_Apu::live_set( int index, int period, Blip_Buffer* out )
 		{
 			live_sq.reset();
 			live_sq.phase = Nes_Square::phase_range - 1; // as a reg 3 write does
+			// clock_envelope() reads reg_written [3] from the next frame step on, also while the
+			// period is 0 (selected but not played), so it must not be left uninitialized.
+			memset( live_sq.reg_written, 0, sizeof live_sq.reg_written );
 		}
 		else
 		{
