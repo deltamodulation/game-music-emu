@@ -1344,6 +1344,86 @@ Files touched: `gme/Hes_Apu.h`, `gme/Hes_Apu.cpp`, `gme/Hes_Emu.h`,
 `gme/Hes_Emu.cpp`, `gme/Classic_Emu.h`, `gme/Classic_Emu.cpp`, `gme/gme.h`,
 `gme/gme.exports`, `NTCP-MODIFICATIONS.md`.
 
+### 2026-12-07 -- NSF: play one voice of the 2A03 / MMC5 by hand (the "live note" of the play mode) (nt-chiptune-player#2446)
+
+Behavior-changing patch in `Nes_Apu` / `Nsf_Emu` with one new C API function,
+`gme_nsf_set_live_note( Music_Emu*, int index, int period )`, the NSF
+counterpart of `gme_hes_set_live_note` (entry above). The song voice `index`
+stops being heard and an extra oscillator plays `period` (the voice's own
+period register value, 0 = silent) in its place. This entry covers the voices
+that have a live oscillator so far: the 2A03 square 1, square 2 and triangle,
+and the MMC5 squares 1 and 2 (`Nes_Mmc5_Apu` is an `Nes_Apu`). For every other
+voice the call selects nothing (nothing is replaced); the expansion chips are
+added chip by chip later. **Not calling it, or calling it with `index` = -1
+from the start, leaves the output bit-identical to upstream** (checked: the
+nt-chiptune-player output-version digests for NSF and for VGM, which shares
+`Nes_Apu` through `gme_apu_*`, the `Golden` table, and the output of the
+real-data NSF files and NES-APU VGM files before and after this patch, all
+unchanged). `gme_apu_*` never hands `Nes_Apu` a discard buffer, so the entry
+point cannot select anything there.
+
+What changed (`Nes_Square::run`, `Nes_Triangle::run`, the envelope / sweep /
+length / linear counters and every public structure are untouched):
+
+- `Nes_Apu` gains two extra oscillators, `live_sq` (a `Nes_Square` sharing
+  `square_synth`) and `live_tri` (a `Nes_Triangle`), and plays one of them at a
+  time in place of the selected voice. The live oscillator writes to the
+  voice's real (unmuted) output buffer and ignores the mute mask.
+- The song voice is **not** disconnected. While it is selected, its output goes
+  to a discard buffer (`Nsf_Emu::mute_sink_`, Issue #812) instead of the real
+  buffer, so its envelope, sweep and counters keep running exactly as if it
+  were audible. At the moment it is selected, the level it left in the real
+  buffer is brought back to zero there (`last_amp` minus the triangle's linear
+  baseline), so no DC step remains.
+- `Nes_Apu::osc_output` now records the buffer the host gave (`outs`) and routes
+  through `route_output`, which picks the discard buffer for a selected voice;
+  for a voice not selected the routing is the same as upstream.
+- When the live note moves away (or `index` = -1) the live oscillator's level is
+  brought back to zero in its buffer and the song voice stays on the discard
+  buffer until its next note: a keyon false -> true (the same expression as
+  `gme_nsf_channel_state`) or, for these chips, a write of the voice's 4th
+  register (`$4003` / `$4007` / `$400B`, `$5003` / `$5007`). It then returns to
+  its real output from level 0 (the triangle from its linear baseline).
+- Volume of a live square (decision V2 of nt-chiptune-player ADR 0161): the
+  song voice's own control register while the voice sounds; while it rests, the
+  largest constant volume of its last note with the duty of that note, or, if
+  the last note used the envelope, the envelope of that note restarted from 15
+  on every press and every note change. A voice the song has not played yet
+  stays silent. The sweep is never applied to the live note (its own copy of
+  `$4001` is "negate, disabled"). The live triangle always sounds while it has a
+  non-zero period (length and linear counters held at 1, `$4015` ignored); on
+  release its output step returns to 0.
+- Bookkeeping (`notes`: keyon, any note so far, largest volume and control
+  register of the last note per voice) is updated after every register write
+  and frame-sequencer step; it never reaches the output on its own.
+- `Nes_Apu::reset()` (via `start_track`) drops the live note and the routing.
+  `treble_eq`, `volume` and `enable_nonlinear` are applied to the live
+  oscillators as well.
+- `Nsf_Emu`: `set_live_note` (range checks: `index` from -1 to the voice
+  count - 1, `period` from 0 to the largest value of the row's chip, 0x7FF for
+  the 2A03 and the MMC5; an out-of-range call returns an error and changes
+  nothing), `live_target` (same dispatch order as `set_voice`),
+  `set_voice` keeps the live oscillator on the unmuted buffer when the mute
+  mask changes, `load_` hands `mute_sink_` to `apu` and `mmc5`.
+- The call takes effect from the next block the emulator synthesizes (blocks
+  already queued in the output buffer play first).
+- Pitch is given as a period, not a MIDI note: nt-chiptune-player converts
+  (`nsf_detail::live_period_from_midi`), so there is one conversion, the one the
+  visualization uses.
+
+Classification (ADR 0023): the same as the HES entry above -- not an
+addition-only change, not a memory-safety fix, not an upstream logic bug and
+not an NSF-specification fix; it changes behavior only for callers of the new
+entry point, so it takes **no new classification** and the three conditions
+for behavior-changing patches apply: (i) the output of every call path that
+does not use the entry point is unchanged (see above), (ii) the
+submodule-bump tripwire table in `core/src/hes/hes_engine.h` lists it (L-41),
+(iii) this entry plus the dated LGPL-2.1 section 2(b) notice at the top of each
+modified file.
+
+Files touched: `gme/Nes_Apu.h`, `gme/Nes_Apu.cpp`, `gme/Nsf_Emu.h`,
+`gme/Nsf_Emu.cpp`, `gme/gme.h`, `gme/gme.exports`, `NTCP-MODIFICATIONS.md`.
+
 ## Known upstream bugs (not modified)
 
 Bugs found in upstream code during nt-chiptune-player development that this fork

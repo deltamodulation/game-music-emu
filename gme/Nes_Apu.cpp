@@ -1,5 +1,5 @@
 // Nes_Snd_Emu 0.1.8. http://www.slack.net/~ant/
-// Modified 2026-09-12, 2026-11-06 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-09-12, 2026-11-06, 2026-12-07 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Nes_Apu.h"
 
@@ -21,8 +21,19 @@ static int const amp_range = 15;
 
 Nes_Apu::Nes_Apu() :
 	square1( &square_synth ),
-	square2( &square_synth )
+	square2( &square_synth ),
+	live_sq( &square_synth ) // nt-chiptune-player fork addition (Issue #2446)
 {
+	// nt-chiptune-player fork addition (Issue #2446): no live note; set before output()
+	// below, which routes through sink_mask.
+	live_ch = -1;
+	live_period = 0;
+	sink_mask = 0;
+	sink = NULL;
+	live_sq.output = NULL;
+	live_tri.output = NULL;
+	memset( notes, 0, sizeof notes );
+
 	tempo_ = 1.0;
 	dmc.apu = this;
 	dmc.prg_reader = NULL;
@@ -43,6 +54,7 @@ void Nes_Apu::treble_eq( const blip_eq_t& eq )
 {
 	square_synth.treble_eq( eq );
 	triangle.synth.treble_eq( eq );
+	live_tri.synth.treble_eq( eq ); // nt-chiptune-player fork addition (Issue #2446)
 	noise.synth.treble_eq( eq );
 	dmc.synth.treble_eq( eq );
 }
@@ -54,9 +66,12 @@ void Nes_Apu::enable_nonlinear( double v )
 
 	const double tnd = 0.48 / 202 * nonlinear_tnd_gain();
 	triangle.synth.volume( 3.0 * tnd );
+	live_tri.synth.volume( 3.0 * tnd ); // nt-chiptune-player fork addition (Issue #2446)
 	noise.synth.volume( 2.0 * tnd );
 	dmc.synth.volume( tnd );
 
+	live_sq .last_amp = 0; // nt-chiptune-player fork addition (Issue #2446)
+	live_tri.last_amp = 0;
 	square1 .last_amp = 0;
 	square2 .last_amp = 0;
 	triangle.last_amp = 0;
@@ -69,6 +84,7 @@ void Nes_Apu::volume( double v )
 	dmc.nonlinear = false;
 	square_synth.volume(   0.1128  / amp_range * v );
 	triangle.synth.volume( 0.12765 / amp_range * v );
+	live_tri.synth.volume( 0.12765 / amp_range * v ); // nt-chiptune-player fork addition (Issue #2446)
 	noise.synth.volume(    0.0741  / amp_range * v );
 	dmc.synth.volume(      0.42545 / 127 * v );
 }
@@ -91,6 +107,22 @@ void Nes_Apu::reset( bool pal_mode, int initial_dmc_dac )
 {
 	dmc.pal_mode = pal_mode;
 	set_tempo( tempo_ );
+
+	// nt-chiptune-player fork addition (Issue #2446): a restart drops the live note and puts
+	// every oscillator back on its own output. Nothing changes unless a live note was used.
+	live_ch = -1;
+	live_period = 0;
+	if ( sink_mask )
+	{
+		sink_mask = 0;
+		for ( int i = 0; i < osc_count; i++ )
+			route_output( i );
+	}
+	memset( notes, 0, sizeof notes );
+	live_sq.reset();
+	live_sq.output = NULL;
+	live_tri.reset();
+	live_tri.output = NULL;
 
 	square1.reset();
 	square2.reset();
@@ -174,6 +206,14 @@ void Nes_Apu::run_until_( nes_time_t end_time )
 		square2.run( last_time, time );
 		triangle.run( last_time, time );
 		noise.run( last_time, time );
+		// nt-chiptune-player fork addition (Issue #2446): the live note's oscillator
+		if ( live_ch >= 0 )
+		{
+			if ( live_ch < 2 )
+				live_sq.run( last_time, time );
+			else if ( live_period )
+				live_tri.run( last_time, time );
+		}
 		last_time = time;
 
 		if ( time == end_time )
@@ -224,6 +264,13 @@ void Nes_Apu::run_until_( nes_time_t end_time )
 		square1.clock_envelope();
 		square2.clock_envelope();
 		noise.clock_envelope();
+
+		// nt-chiptune-player fork addition (Issue #2446): the live square's own envelope
+		// (no length counter, sweep or linear counter: see live_refresh), then the note
+		// bookkeeping, which the frame actions above can change.
+		if ( (unsigned) live_ch < 2 )
+			live_sq.clock_envelope();
+		notes_changed();
 	}
 }
 
@@ -249,6 +296,12 @@ void Nes_Apu::end_frame( nes_time_t end_time )
 		zero_apu_osc( &triangle, last_time );
 		zero_apu_osc( &noise,    last_time );
 		zero_apu_osc( &dmc,      last_time );
+		// nt-chiptune-player fork addition (Issue #2446)
+		if ( live_ch >= 0 )
+		{
+			zero_apu_osc( &live_sq,  last_time );
+			zero_apu_osc( &live_tri, last_time );
+		}
 	}
 
 	// make times relative to new frame
@@ -455,6 +508,17 @@ void Nes_Apu::write_register( nes_time_t time, nes_addr_t addr, int data )
 
 		irq_changed();
 	}
+
+	// nt-chiptune-player fork addition (Issue #2446): an oscillator waiting on the sink for
+	// its next note comes back when the song writes its reg 3 (the note-on of the real chip),
+	// and the note bookkeeping follows every write that can change a keyon.
+	if ( addr < 0x4014 ? (addr - start_addr) < 0x0C : addr == 0x4015 )
+	{
+		int i = (addr - start_addr) >> 2;
+		if ( addr < 0x4014 && (addr & 3) == 3 && (sink_mask >> i & 1) && i != live_ch )
+			live_return( i );
+		notes_changed();
+	}
 }
 
 int Nes_Apu::read_status( nes_time_t time )
@@ -479,4 +543,219 @@ int Nes_Apu::read_status( nes_time_t time )
 	//debug_printf( "%6d/%d Read $4015->$%02X\n", frame_delay, frame, result );
 
 	return result;
+}
+
+// nt-chiptune-player fork addition (Issue #2446 / ADR 0161): the live note. See Nes_Apu.h.
+
+// The level an oscillator's output buffer holds when it has written nothing: 0, except the
+// triangle, which reset() starts at last_amp 15 without writing the step (linear mode).
+int Nes_Apu::live_base( int i ) const
+{
+	return (i == 2 && !dmc.nonlinear) ? 15 : 0;
+}
+
+// The visualization's keyon (get_osc_state's `enabled`) for oscillators 0-2.
+bool Nes_Apu::osc_sounding( int i ) const
+{
+	if ( i == 2 )
+		return triangle.length_counter && triangle.linear_counter && triangle.period() + 1 >= 3;
+	Nes_Square const& sq = i ? square2 : square1;
+	int const period = sq.period();
+	int offset = period >> (sq.regs [1] & Nes_Square::shift_mask);
+	if ( sq.regs [1] & Nes_Square::negate_flag )
+		offset = 0;
+	return sq.volume() != 0 && period >= 8 && (period + offset) < 0x800;
+}
+
+// Note bookkeeping, run after every write and frame step that can change a keyon. It never
+// reaches the output unless a live note is used. An oscillator whose output the live note took
+// away comes back at its next note (keyon false -> true).
+void Nes_Apu::notes_changed()
+{
+	for ( int i = 0; i < 3; i++ )
+	{
+		live_note_t& n = notes [i];
+		bool const on = osc_sounding( i );
+		if ( on )
+		{
+			int const v = (i < 2) ? (i ? square2 : square1).volume() : 15;
+			if ( !n.on || v > n.max )
+				n.max = (unsigned char) v;
+			n.reg0 = oscs [i]->regs [0];
+			n.any = true;
+			if ( !n.on && (sink_mask >> i & 1) && i != live_ch )
+				live_return( i );
+		}
+		n.on = on;
+	}
+	if ( live_ch >= 0 )
+		live_refresh();
+}
+
+// Put an oscillator that waited on the sink back on its output, at the level its output was
+// brought to when the live note took it (see live_set), so the buffer sees a clean start.
+void Nes_Apu::live_return( int i )
+{
+	sink_mask &= ~(1u << i);
+	oscs [i]->last_amp = live_base( i );
+	route_output( i );
+}
+
+void Nes_Apu::live_sink( Blip_Buffer* b )
+{
+	sink = b;
+}
+
+// Re-read what the live oscillator follows from the song oscillator. Square: the control
+// register ($4000 / $4004: duty, envelope, volume) -- the song's own while it sounds; while it
+// rests, the one of its last note, with that note's largest volume if it was a constant volume
+// (ADR 0161, Issue #2445 addendum, decision 2.1); silent if the song has not sounded it yet.
+// No length counter, no sweep (the negate bit keeps the sweep's mute test off, and the sweep is
+// never clocked), and the period is the host's. Triangle: always sounds while a period is given
+// (no length counter, no linear counter, no $4015); with no period its output is brought back
+// to zero and it stops.
+void Nes_Apu::live_refresh()
+{
+	if ( live_ch == 2 )
+	{
+		Nes_Triangle& t = live_tri;
+		t.regs [2] = (unsigned char) (live_period & 0xFF);
+		t.regs [3] = (unsigned char) ((live_period >> 8) & 7);
+		t.length_counter = 1;
+		t.linear_counter = 1;
+		if ( !live_period )
+		{
+			if ( t.output && t.last_amp )
+			{
+				t.synth.offset( last_time, -t.last_amp, t.output );
+				t.output->set_modified();
+			}
+			t.last_amp = 0;
+			t.delay = 0;
+		}
+		return;
+	}
+
+	live_note_t const& n = notes [live_ch];
+	int r0 = 0x10; // constant volume 0: silent
+	if ( live_period && n.any )
+	{
+		if ( n.on )
+			r0 = oscs [live_ch]->regs [0];
+		else if ( n.reg0 & 0x10 )
+			r0 = (n.reg0 & 0xE0) | 0x10 | n.max;
+		else
+			r0 = n.reg0;
+	}
+	Nes_Square& q = live_sq;
+	q.regs [0] = (unsigned char) r0;
+	q.regs [1] = Nes_Square::negate_flag;
+	q.regs [2] = (unsigned char) (live_period & 0xFF);
+	q.regs [3] = (unsigned char) ((live_period >> 8) & 7);
+	q.length_counter = 1;
+}
+
+// Silence the live oscillator: bring what it put in its output back to zero now, then let go.
+// The song oscillator stays on the sink until its next note (see notes_changed).
+void Nes_Apu::live_stop()
+{
+	Nes_Osc& live = (live_ch == 2) ? (Nes_Osc&) live_tri : (Nes_Osc&) live_sq;
+	if ( live.output && live.last_amp )
+	{
+		if ( live_ch == 2 )
+			live_tri.synth.offset( last_time, -live.last_amp, live.output );
+		else
+			square_synth.offset( last_time, -live.last_amp, live.output );
+		live.output->set_modified();
+	}
+	live.last_amp = 0;
+	live.output = NULL;
+	live_ch = -1;
+	live_period = 0;
+}
+
+void Nes_Apu::live_output( Blip_Buffer* out )
+{
+	if ( live_ch < 0 )
+		return;
+	Nes_Osc& live = (live_ch == 2) ? (Nes_Osc&) live_tri : (Nes_Osc&) live_sq;
+	if ( live.output != out )
+	{
+		int const ch = live_ch;
+		Blip_Buffer* const old = live.output;
+		if ( old && live.last_amp )
+		{
+			if ( ch == 2 )
+				live_tri.synth.offset( last_time, -live.last_amp, old );
+			else
+				square_synth.offset( last_time, -live.last_amp, old );
+			old->set_modified();
+		}
+		live.last_amp = 0;
+		live.output = out;
+	}
+	live_refresh();
+}
+
+void Nes_Apu::live_set( int index, int period, Blip_Buffer* out )
+{
+	if ( !sink || (unsigned) index > 2 )
+		index = -1;
+
+	if ( index != live_ch )
+	{
+		if ( live_ch >= 0 )
+			live_stop();
+		if ( index < 0 )
+			return;
+
+		if ( !(sink_mask >> index & 1) )
+		{
+			// The song oscillator stops sounding: bring what it put in its output back to the
+			// level of an oscillator that wrote nothing, then let it run on into the sink with
+			// the same state it would have had.
+			Nes_Osc& song = *oscs [index];
+			int const level = song.last_amp - live_base( index );
+			if ( song.output && level )
+			{
+				if ( index == 2 )
+					triangle.synth.offset( last_time, -level, song.output );
+				else
+					square_synth.offset( last_time, -level, song.output );
+				song.output->set_modified();
+			}
+			sink_mask |= 1u << index;
+			route_output( index );
+		}
+
+		live_ch = index;
+		if ( index < 2 )
+		{
+			live_sq.reset();
+			live_sq.phase = Nes_Square::phase_range - 1; // as a reg 3 write does
+		}
+		else
+		{
+			live_tri.reset();
+		}
+		live_period = 0;
+		Nes_Osc& live = (index == 2) ? (Nes_Osc&) live_tri : (Nes_Osc&) live_sq;
+		live.output = out;
+	}
+	else if ( index < 0 )
+	{
+		return;
+	}
+
+	// A press or a new note: the period changes (the phase does not restart, so there is no
+	// click), and the live square's envelope starts again from the top (ADR 0161, Issue #2445
+	// addendum, decision 1.5; it matters only when the control register is in envelope mode).
+	live_period = period;
+	live_output( out );
+	if ( index < 2 && period )
+	{
+		live_sq.envelope = 15;
+		live_sq.env_delay = live_sq.regs [0] & 15;
+		live_sq.reg_written [3] = false;
+	}
 }

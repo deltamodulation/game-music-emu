@@ -1,5 +1,6 @@
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
 // Modified 2026-09-22 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-07 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Nsf_Emu.h"
 
@@ -62,6 +63,8 @@ Nsf_Emu::Nsf_Emu()
 	mmc5  = 0;
 	vrc7  = 0;
 	fds_bankswitched = false;  // PR #580 review L-1: match fds/etc ctor init discipline
+	live_voice_ = -1;		  // nt-chiptune-player fork addition (Issue #2446)
+	live_apu_   = 0;
 
 	set_type( gme_nsf_type );
 	set_silence_lookahead( 6 );
@@ -75,6 +78,10 @@ Nsf_Emu::~Nsf_Emu() { unload(); }
 
 void Nsf_Emu::unload()
 {
+	// nt-chiptune-player fork addition (Issue #2446): live_apu_ may point at mmc5
+	live_voice_ = -1;
+	live_apu_   = 0;
+
 	#if !NSF_EMU_APU_ONLY
 	{
 		delete vrc6;
@@ -452,6 +459,14 @@ blargg_err_t Nsf_Emu::load_( Data_Reader& in )
 	// never emulates more than the main buffer's length.
 	RETURN_ERR( mute_sink_.set_sample_rate( sample_rate(), 1000 ) );
 	mute_sink_.clock_rate( (uint32_t) (clock_rate_ + 0.5) );
+
+	// nt-chiptune-player fork addition (Issue #2446): the voice played by hand runs into the
+	// same discard buffer as a muted voice (see set_live_note).
+	apu.live_sink( &mute_sink_ );
+	#if !NSF_EMU_APU_ONLY
+	if ( mmc5 )
+		mmc5->live_sink( &mute_sink_ );
+	#endif
 	return 0;
 }
 
@@ -482,6 +497,16 @@ void Nsf_Emu::set_voice( int i, Blip_Buffer* buf, Blip_Buffer*, Blip_Buffer* )
 	// exactly as when audible; run_clocks() clears the sink every frame.
 	if ( !buf )
 		buf = &mute_sink_;
+	// nt-chiptune-player fork addition (Issue #2446): the voice played by hand ignores the mute
+	// mask; its live oscillator follows the buffer the voice has when audible.
+	if ( live_apu_ && i == live_voice_ )
+	{
+		Blip_Buffer* center = 0;
+		Blip_Buffer* left   = 0;
+		Blip_Buffer* right  = 0;
+		voice_buffers( i, &center, &left, &right );
+		live_apu_->live_output( center );
+	}
 	if ( i < Nes_Apu::osc_count )
 	{
 		apu.osc_output( i, buf );
@@ -662,6 +687,8 @@ blargg_err_t Nsf_Emu::start_track_( int track )
 	}
 
 	apu.reset( pal_only, (header_.speed_flags & 0x20) ? 0x3F : 0 );
+	live_voice_ = -1; // nt-chiptune-player fork addition (Issue #2446): the resets drop the live note
+	live_apu_   = 0;
 	apu.write_register( 0, 0x4015, 0x0F );
 	apu.write_register( 0, 0x4017, (header_.speed_flags & 0x10) ? 0x80 : 0 );
 	#if !NSF_EMU_APU_ONLY
@@ -843,6 +870,105 @@ extern "C" BLARGG_EXPORT gme_err_t gme_nsf_channel_state( Music_Emu const* me, i
 		return "Voice index out of range";
 	nsf->channel_state( index, out );
 	return 0;
+}
+
+// nt-chiptune-player fork addition (Issue #2446 / ADR 0161): the APU that plays voice `index` by
+// hand, and its oscillator there; 0 for a voice with no live oscillator (yet). Same dispatch
+// order as set_voice() and channel_state(). Only the 2A03's squares and triangle and the MMC5's
+// squares have one (ADR 0161, Issue #2445 addendum; the other chips are added chip by chip).
+Nes_Apu* Nsf_Emu::live_target( int i, int* local )
+{
+	*local = i;
+	if ( i < Nes_Apu::osc_count )
+		return i < 3 ? &apu : 0;
+	i -= Nes_Apu::osc_count;
+
+	#if !NSF_EMU_APU_ONLY
+	{
+		if ( vrc6 )
+		{
+			if ( i < Nes_Vrc6_Apu::osc_count ) return 0;
+			i -= Nes_Vrc6_Apu::osc_count;
+		}
+		if ( namco )
+		{
+			if ( i < Nes_Namco_Apu::osc_count ) return 0;
+			i -= Nes_Namco_Apu::osc_count;
+		}
+		if ( fme7 )
+		{
+			if ( i < Nes_Fme7_Apu::osc_count ) return 0;
+			i -= Nes_Fme7_Apu::osc_count;
+		}
+		if ( fds )
+		{
+			if ( i < Nes_Fds_Apu::osc_count ) return 0;
+			i -= Nes_Fds_Apu::osc_count;
+		}
+		if ( mmc5 )
+		{
+			if ( i < Nes_Mmc5_Apu::osc_count )
+			{
+				*local = i;
+				return i < 2 ? mmc5 : 0;
+			}
+		}
+	}
+	#endif
+	return 0;
+}
+
+// nt-chiptune-player fork addition (Issue #2446 / ADR 0161): see gme_nsf_set_live_note in gme.h.
+blargg_err_t Nsf_Emu::set_live_note( int index, int period )
+{
+	if ( index < -1 || index >= voice_count() )
+		return "Voice index out of range";
+	// The largest value the row's chip takes, in the unit of gme_nsf_channel_state_t.period
+	// (ADR 0161, Issue #2445 addendum, decision 9.1). -1 (none) takes any of them.
+	int limit = 0xFFFF;
+	if ( index >= 0 )
+	{
+		gme_nsf_channel_state_t st;
+		channel_state( index, &st );
+		switch ( st.chip_id )
+		{
+		case 1:  limit = 0x1000; break; // VRC6: register value + 1
+		case 5:  limit = 0x0FFF; break; // S5B (FME-7): 12-bit tone period
+		case 2:						 // VRC7, FDS, N163: the normalized period
+		case 3:
+		case 4:  limit = 0xFFFF; break;
+		default: limit = 0x07FF; break; // 2A03, MMC5: 11-bit timer period
+		}
+	}
+	if ( period < 0 || period > limit )
+		return "Period out of range";
+
+	int local = 0;
+	Nes_Apu* const target = (index >= 0) ? live_target( index, &local ) : 0;
+	if ( live_apu_ && live_apu_ != target )
+		live_apu_->live_set( -1, 0, 0 );
+	live_apu_   = target;
+	live_voice_ = target ? index : -1;
+	if ( !target )
+		return 0; // no live note (-1, or a row without a live oscillator: nothing is replaced)
+
+	Blip_Buffer* center = 0;
+	Blip_Buffer* left   = 0;
+	Blip_Buffer* right  = 0;
+	voice_buffers( index, &center, &left, &right );
+	target->live_set( local, period, center );
+	return 0;
+}
+
+// nt-chiptune-player fork addition (Issue #2446 / ADR 0161): C API for gme_nsf_set_live_note
+// (declared in gme.h). Same type check as the accessors around it.
+extern "C" BLARGG_EXPORT gme_err_t gme_nsf_set_live_note( Music_Emu* me, int index, int period )
+{
+	if ( !me )
+		return "NULL parameter";
+	if ( me->type() != Nsf_Emu::static_type() )
+		return "Not an NSF emulator";
+	return static_cast<Nsf_Emu*>( me )->set_live_note( index, period );
 }
 
 // nt-chiptune-player fork addition (Issue #558): C API for

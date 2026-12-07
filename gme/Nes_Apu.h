@@ -2,6 +2,7 @@
 
 // Nes_Snd_Emu 0.1.8
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-07 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef NES_APU_H
 #define NES_APU_H
 
@@ -102,6 +103,18 @@ public:
 	// accounted for (i.e. inserting CPU wait states).
 	void run_until( nes_time_t );
 
+	// nt-chiptune-player fork addition (Issue #2446 / ADR 0161): live note for the play mode.
+	// Oscillator `index` (0 = square 1, 1 = square 2, 2 = triangle; -1 = none) is played by
+	// hand: its own oscillator keeps running exactly as before but into `sink` (a buffer
+	// nothing reads) instead of its output, and an extra oscillator of the same kind plays
+	// `period` (the 11-bit timer period, the unit of get_osc_state's `period`; 0 = silent)
+	// into `out` (the oscillator's real, unmuted output). See NTCP-MODIFICATIONS.md.
+	void live_sink( Blip_Buffer* );
+	int  live_channel() const { return live_ch; }
+	// Call between frames (the oscillators' time is 0 then).
+	void live_set( int index, int period, Blip_Buffer* out );
+	void live_output( Blip_Buffer* out );
+
 public:
 	Nes_Apu();
 	BLARGG_DISABLE_NOTHROW
@@ -142,6 +155,29 @@ private:
 	void state_restored();
 	void run_until_( nes_time_t );
 
+	// nt-chiptune-player fork addition (Issue #2446): live note state (see live_set).
+	Nes_Square   live_sq;   // plays the live note of square 1 or 2
+	Nes_Triangle live_tri;  // plays the live note of the triangle
+	int live_ch;            // oscillator played by hand, -1 = none
+	int live_period;        // its period, 0 = silent
+	unsigned sink_mask;     // oscillators whose output goes to `sink`: the live one and those
+	                        // waiting for their next note after the live note moved away
+	Blip_Buffer* sink;
+	Blip_Buffer* outs [osc_count]; // the outputs osc_output() was given
+	// Per oscillator 0-2: the visualization's keyon as last seen (`on`), whether it has
+	// sounded since reset (`any`), the largest volume of the current / last note (`max`) and
+	// the control register ($4000 / $4004) at the last moment it sounded (`reg0`).
+	struct live_note_t { bool on; bool any; unsigned char max; unsigned char reg0; };
+	live_note_t notes [3];
+
+	bool osc_sounding( int index ) const;
+	void notes_changed();
+	void route_output( int index );
+	void live_refresh();
+	void live_stop();
+	void live_return( int index );
+	int  live_base( int index ) const;
+
 	// TODO: remove
 	friend class Nes_Core;
 };
@@ -149,6 +185,17 @@ private:
 inline void Nes_Apu::osc_output( int osc, Blip_Buffer* buf )
 {
 	assert( (unsigned) osc < osc_count );
+	// nt-chiptune-player fork addition (Issue #2446): remember the output, and keep an
+	// oscillator whose output the live note took away on the sink (route_output).
+	outs [osc] = buf;
+	route_output( osc );
+}
+
+inline void Nes_Apu::route_output( int osc )
+{
+	Blip_Buffer* buf = outs [osc];
+	if ( buf && (sink_mask >> osc & 1) )
+		buf = sink;
 	oscs [osc]->output = buf;
 }
 

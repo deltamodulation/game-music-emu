@@ -2,6 +2,7 @@
 
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
 // Modified 2026-09-22 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-07 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef NSF_EMU_H
 #define NSF_EMU_H
 
@@ -65,6 +66,10 @@ public:
 	// granularity, delegated to the Classic_Emu base (see
 	// gme_nsf_set_observe_interval_ms in gme.h).
 	blargg_err_t set_observe_interval_ms( int msec ) { return set_buffer_length_ms( msec ); }
+
+	// nt-chiptune-player fork addition (Issue #2446 / ADR 0161): live note for the play mode,
+	// handed to the chip that owns voice `index` (see gme_nsf_set_live_note in gme.h).
+	blargg_err_t set_live_note( int index, int period );
 protected:
 	blargg_err_t track_info_( track_info_t*, int track ) const;
 	blargg_err_t load_( Data_Reader& );
@@ -89,6 +94,11 @@ protected:
 	// by mute_voices_(). See set_voice() in Nsf_Emu.cpp.
 	Blip_Buffer mute_sink_;
 	bool pal_only;
+	// nt-chiptune-player fork addition (Issue #2446): the voice played by hand (-1 = none) and
+	// the APU that plays it (apu, or mmc5 for the MMC5 squares).
+	int live_voice_;
+	Nes_Apu* live_apu_;
+	Nes_Apu* live_target( int index, int* local );
 
 	// timing
 	Nes_Cpu::registers_t saved_state;

@@ -9,6 +9,7 @@
 /* Modified 2026-12-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md */
 /* Modified 2026-11-05 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md */
 /* Modified 2026-11-11 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md */
+/* Modified 2026-12-07 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md */
 
 /* Game_Music_Emu 0.6.6 */
 #ifndef GME_H
@@ -320,6 +321,34 @@ contract as gme_hes_set_observe_interval_ms above (valid range 1..1000 ms,
 call AFTER load and BEFORE gme_start_track, opt-in / upstream default
 unchanged if not called). */
 BLARGG_EXPORT gme_err_t gme_nsf_set_observe_interval_ms( Music_Emu*, int msec );
+
+/* nt-chiptune-player fork addition (Issue #2446 / ADR 0161): play one voice of an NSF by hand
+(the play mode). `index` = the voice (0 <= index < gme_voice_count(), the order of
+gme_nsf_channel_state) whose song output is silenced and replaced; -1 = none (the song voice
+sounds again from its next note on, or for the 2A03 / MMC5 from its next write of the
+channel's fourth register). `period` = what the replacement plays, in the unit of
+gme_nsf_channel_state_t.period for that voice (0 = silent): for the 2A03 / MMC5 squares and the
+2A03 triangle the 11-bit timer period (1789773 / (16 * (period + 1)) Hz for a square,
+1789773 / (32 * (period + 1)) Hz for the triangle at the NTSC clock). The largest value accepted
+is that of the voice's chip: 0x7FF for the 2A03 and MMC5, 0x1000 for VRC6, 0xFFF for S5B,
+0xFFFF for VRC7, FDS and N163.
+Only the 2A03's squares and triangle and the MMC5's squares are replaced so far; a call for
+another voice is handled like index -1 (nothing is replaced). A square plays the song voice's
+own control register (duty, volume or envelope) while the song voice sounds, and the one of
+its last note while it rests (with that note's largest volume, or its envelope started again
+on every call); it is silent until the song has sounded the voice once. It ignores the length
+counter and the sweep. The triangle plays whenever a period is given (no length counter, no
+linear counter, no $4015). The song voice keeps running exactly as if it were audible, and is
+not affected by gme_mute_voices: the replacement ignores the mute mask, which stays in force
+for the song voice. Without a call, or with index -1 from the start, output is bit-identical to
+upstream. Returns an error string if `me` is not an NSF emulator or an argument is out of range
+(nothing changes then).
+
+Not thread-safe: call only from the same thread as gme_play(), and only between gme_play()
+calls. It takes effect from the next block the emulator synthesizes (blocks already queued in
+the output buffer are played first; see gme_nsf_set_observe_interval_ms), and is reset by
+gme_start_track. */
+BLARGG_EXPORT gme_err_t gme_nsf_set_live_note( Music_Emu*, int index, int period );
 
 /* nt-chiptune-player fork addition (Issue #591; same rationale/ADR 0023 as
 gme_hes_channel_state above): read-only per-channel state snapshot for the SPC
