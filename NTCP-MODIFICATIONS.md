@@ -1431,6 +1431,78 @@ modified file.
 Files touched: `gme/Nes_Apu.h`, `gme/Nes_Apu.cpp`, `gme/Nsf_Emu.h`,
 `gme/Nsf_Emu.cpp`, `gme/gme.h`, `gme/gme.exports`, `NTCP-MODIFICATIONS.md`.
 
+### 2026-12-08 -- NSF: play one voice of the VRC6 by hand (the "live note" of the play mode) (nt-chiptune-player#2453)
+
+Extends the entry above (`gme_nsf_set_live_note`, nt-chiptune-player#2446)
+to the three VRC6 voices: square 1, square 2 and the saw (in the voice order of
+`set_voice` / `gme_nsf_channel_state`: the saw first). No new C API function,
+no change to `gme.exports` or to any public structure; `period` for a VRC6
+voice is in the unit `gme_nsf_channel_state_t.period` already has there, the
+register value + 1 (1 to 0x1000, the range the entry point already checked).
+**Not calling the entry point, or calling it with `index` = -1 from the start,
+leaves the output bit-identical to upstream** (checked the same way as the
+entry above: the nt-chiptune-player output-version digests for NSF and VGM,
+the `Golden` table, and the real-data NSF files -- including the VRC6 ones --
+and NES-APU VGM files before and after this patch, all unchanged). The VGM
+path (`gme_apu_*`) does not use `Nes_Vrc6_Apu`.
+
+What changed (`run_square` and the saw's synthesis are untouched; the saw's
+run function only takes its oscillator as a parameter):
+
+- `Nes_Vrc6_Apu` gains one extra oscillator, `live_osc` (a `Vrc6_Osc` run by
+  `run_square` or `run_saw` on the same synths), which plays in place of the
+  selected voice and writes to the voice's real (unmuted) output buffer,
+  ignoring the mute mask. `run_saw( blip_time_t )` became
+  `run_saw( Vrc6_Osc&, blip_time_t )` (called with `oscs [2]` as before) so
+  the same code runs the live saw.
+- As for the 2A03, the song voice is **not** disconnected: while selected, its
+  output goes to the discard buffer (`Nsf_Emu::mute_sink_`) instead of the real
+  buffer, so its phase and the saw's accumulator keep running exactly as if it
+  were audible; at the moment it is selected, the level it left in the real
+  buffer (`last_amp`) is brought back to zero there.
+- `Nes_Vrc6_Apu::osc_output` records the buffer the host gave (`outs`) and
+  routes through `route_output`; for a voice not selected the routing is the
+  same as upstream.
+- When the live note moves away (or `index` = -1) the live oscillator's level
+  is brought back to zero in its buffer and the song voice stays on the discard
+  buffer until its next note: a keyon false -> true (`osc_sounding`, now also
+  used by `get_osc_state` for its `enabled`, same expression as before). It
+  then returns to its real output from level 0. (The VRC6 has no counterpart
+  of the 2A03's 4th-register note-on.)
+- Volume (decision V2 of nt-chiptune-player ADR 0161): a live square plays the
+  song voice's own `$x000` (duty, volume) while the voice sounds, and while it
+  rests the duty of its last note with that note's largest volume; it is
+  silent while the song voice's current `$x000` has the mode bit (constant
+  output). The live saw plays the song voice's accumulator rate (`$B000` bits
+  0-5) while it sounds, and the largest rate of its last note while it rests.
+  A voice the song has not played yet stays silent. With no period the live
+  saw's accumulator is set to 0 (a disabled VRC6 saw holds its accumulator as
+  its output).
+- The live oscillator's every field is set in the constructor, in `reset()`
+  and whenever `live_set` takes a voice (`live_clear_osc`), so nothing of it
+  is read uninitialized (cf. the `reg_written` fix of the entry above).
+- Bookkeeping (`notes`: keyon, largest volume / rate and `$x000` of the last
+  note per voice) is updated after every register write and at the end of
+  every frame (the saw's keyon depends on its accumulator, which moves while
+  it runs); it never reaches the output on its own.
+- `Nes_Vrc6_Apu::reset()` (via `start_track`) drops the live note and the
+  routing.
+- `Nsf_Emu`: `vrc6_osc_of` (the VRC6 oscillator of a voice, same "saw first"
+  remap as `set_voice`), `set_live_note` hands a VRC6 voice to `vrc6->live_set`
+  (and lets go of it when another voice or -1 is selected), `set_voice` keeps
+  the VRC6 live oscillator on the unmuted buffer when the mute mask changes,
+  `load_` hands `mute_sink_` to `vrc6`.
+
+Classification (ADR 0023): the same as the entries above -- no new
+classification; the three conditions for behavior-changing patches apply:
+(i) the output of every call path that does not use the entry point is
+unchanged (see above), (ii) the submodule-bump tripwire table in
+`core/src/hes/hes_engine.h` lists it (L-42), (iii) this entry plus the dated
+LGPL-2.1 section 2(b) notice at the top of each modified file.
+
+Files touched: `gme/Nes_Vrc6_Apu.h`, `gme/Nes_Vrc6_Apu.cpp`, `gme/Nsf_Emu.h`,
+`gme/Nsf_Emu.cpp`, `gme/gme.h`, `NTCP-MODIFICATIONS.md`.
+
 ## Known upstream bugs (not modified)
 
 Bugs found in upstream code during nt-chiptune-player development that this fork

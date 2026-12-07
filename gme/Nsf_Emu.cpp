@@ -1,6 +1,7 @@
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
 // Modified 2026-09-22 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-07 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Nsf_Emu.h"
 
@@ -466,6 +467,8 @@ blargg_err_t Nsf_Emu::load_( Data_Reader& in )
 	#if !NSF_EMU_APU_ONLY
 	if ( mmc5 )
 		mmc5->live_sink( &mute_sink_ );
+	if ( vrc6 )
+		vrc6->live_sink( &mute_sink_ ); // Issue #2453
 	#endif
 	return 0;
 }
@@ -499,13 +502,18 @@ void Nsf_Emu::set_voice( int i, Blip_Buffer* buf, Blip_Buffer*, Blip_Buffer* )
 		buf = &mute_sink_;
 	// nt-chiptune-player fork addition (Issue #2446): the voice played by hand ignores the mute
 	// mask; its live oscillator follows the buffer the voice has when audible.
-	if ( live_apu_ && i == live_voice_ )
+	if ( live_voice_ >= 0 && i == live_voice_ )
 	{
 		Blip_Buffer* center = 0;
 		Blip_Buffer* left   = 0;
 		Blip_Buffer* right  = 0;
 		voice_buffers( i, &center, &left, &right );
-		live_apu_->live_output( center );
+		if ( live_apu_ )
+			live_apu_->live_output( center );
+		#if !NSF_EMU_APU_ONLY
+		else if ( vrc6 )
+			vrc6->live_output( center ); // Issue #2453: a VRC6 voice
+		#endif
 	}
 	if ( i < Nes_Apu::osc_count )
 	{
@@ -918,6 +926,19 @@ Nes_Apu* Nsf_Emu::live_target( int i, int* local )
 	return 0;
 }
 
+// nt-chiptune-player fork addition (Issue #2453 / ADR 0161): the VRC6 oscillator of voice `index`
+// (0, 1 = squares, 2 = saw), or -1. Same dispatch order as set_voice(): the VRC6 voices come right
+// after the 2A03's, saw first.
+int Nsf_Emu::vrc6_osc_of( int i ) const
+{
+	#if !NSF_EMU_APU_ONLY
+	i -= Nes_Apu::osc_count;
+	if ( vrc6 && (unsigned) i < (unsigned) Nes_Vrc6_Apu::osc_count )
+		return i ? i - 1 : 2; // put saw first
+	#endif
+	return -1;
+}
+
 // nt-chiptune-player fork addition (Issue #2446 / ADR 0161): see gme_nsf_set_live_note in gme.h.
 blargg_err_t Nsf_Emu::set_live_note( int index, int period )
 {
@@ -945,18 +966,28 @@ blargg_err_t Nsf_Emu::set_live_note( int index, int period )
 
 	int local = 0;
 	Nes_Apu* const target = (index >= 0) ? live_target( index, &local ) : 0;
+	int const v6 = (index >= 0 && !target) ? vrc6_osc_of( index ) : -1; // Issue #2453
 	if ( live_apu_ && live_apu_ != target )
 		live_apu_->live_set( -1, 0, 0 );
+	#if !NSF_EMU_APU_ONLY
+	if ( vrc6 && v6 < 0 && vrc6->live_channel() >= 0 )
+		vrc6->live_set( -1, 0, 0 );
+	#endif
 	live_apu_   = target;
-	live_voice_ = target ? index : -1;
-	if ( !target )
+	live_voice_ = (target || v6 >= 0) ? index : -1;
+	if ( live_voice_ < 0 )
 		return 0; // no live note (-1, or a row without a live oscillator: nothing is replaced)
 
 	Blip_Buffer* center = 0;
 	Blip_Buffer* left   = 0;
 	Blip_Buffer* right  = 0;
 	voice_buffers( index, &center, &left, &right );
-	target->live_set( local, period, center );
+	if ( target )
+		target->live_set( local, period, center );
+	#if !NSF_EMU_APU_ONLY
+	else
+		vrc6->live_set( v6, period, center );
+	#endif
 	return 0;
 }
 

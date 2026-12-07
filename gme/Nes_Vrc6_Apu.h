@@ -2,6 +2,7 @@
 
 // Nes_Snd_Emu 0.1.8
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef NES_VRC6_APU_H
 #define NES_VRC6_APU_H
 
@@ -36,6 +37,18 @@ public:
 	// current raw state, for visualization (see gme_nsf_channel_state in gme.h).
 	void get_osc_state( int index, gme_nsf_channel_state_t* out ) const;
 
+	// nt-chiptune-player fork addition (Issue #2453 / ADR 0161): live note for the play mode,
+	// the VRC6 counterpart of Nes_Apu::live_set. Oscillator `index` (0, 1 = squares, 2 = saw;
+	// -1 = none) is played by hand: its own oscillator keeps running exactly as before but into
+	// `sink` (a buffer nothing reads) instead of its output, and an extra oscillator of the same
+	// kind plays `period` (the register value + 1, the unit of get_osc_state's `period`;
+	// 0 = silent) into `out` (the oscillator's real, unmuted output). See NTCP-MODIFICATIONS.md.
+	void live_sink( Blip_Buffer* b ) { sink = b; }
+	int  live_channel() const { return live_ch; }
+	// Call between frames (the oscillators' time is 0 then).
+	void live_set( int index, int period, Blip_Buffer* out );
+	void live_output( Blip_Buffer* out );
+
 public:
 	Nes_Vrc6_Apu();
 	BLARGG_DISABLE_NOTHROW
@@ -67,7 +80,29 @@ private:
 
 	void run_until( blip_time_t );
 	void run_square( Vrc6_Osc& osc, blip_time_t );
-	void run_saw( blip_time_t );
+	void run_saw( Vrc6_Osc& osc, blip_time_t ); // nt-chiptune-player: oscillator as a parameter (Issue #2453)
+
+	// nt-chiptune-player fork addition (Issue #2453): live note state (see live_set).
+	Vrc6_Osc live_osc;      // plays the live note of the square or saw `live_ch`
+	int live_ch;            // oscillator played by hand, -1 = none
+	int live_period;        // its period (register value + 1), 0 = silent
+	unsigned sink_mask;     // oscillators whose output goes to `sink`: the live one and those
+	                        // waiting for their next note after the live note moved away
+	Blip_Buffer* sink;
+	Blip_Buffer* outs [osc_count]; // the outputs osc_output() was given
+	// Per oscillator: the visualization's keyon as last seen (`on`), the largest volume
+	// (squares) or accumulator rate (saw) of the current / last note (`max`) and $x000 at the
+	// last moment it sounded (`reg0`). Both are 0 until the song sounds the oscillator.
+	struct live_note_t { bool on; unsigned char max; unsigned char reg0; };
+	live_note_t notes [osc_count];
+
+	bool osc_sounding( int index ) const;
+	void notes_changed();
+	void route_output( int index );
+	void live_refresh();
+	void live_stop();
+	void live_clear_osc();
+	void offset_level( int index, int delta, Blip_Buffer* ); // with the synth of oscillator `index`
 };
 
 struct vrc6_apu_state_t
@@ -82,6 +117,17 @@ struct vrc6_apu_state_t
 inline void Nes_Vrc6_Apu::osc_output( int i, Blip_Buffer* buf )
 {
 	assert( (unsigned) i < osc_count );
+	// nt-chiptune-player fork addition (Issue #2453): remember the output, and keep an
+	// oscillator whose output the live note took away on the sink (route_output).
+	outs [i] = buf;
+	route_output( i );
+}
+
+inline void Nes_Vrc6_Apu::route_output( int i )
+{
+	Blip_Buffer* buf = outs [i];
+	if ( buf && (sink_mask >> i & 1) )
+		buf = sink;
 	oscs [i].output = buf;
 }
 

@@ -3,6 +3,7 @@
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
 // Modified 2026-09-22 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-07 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef NSF_EMU_H
 #define NSF_EMU_H
 
@@ -95,10 +96,12 @@ protected:
 	Blip_Buffer mute_sink_;
 	bool pal_only;
 	// nt-chiptune-player fork addition (Issue #2446): the voice played by hand (-1 = none) and
-	// the APU that plays it (apu, or mmc5 for the MMC5 squares).
+	// the APU that plays it (apu, or mmc5 for the MMC5 squares; 0 for a VRC6 voice, which vrc6
+	// plays -- Issue #2453).
 	int live_voice_;
 	Nes_Apu* live_apu_;
 	Nes_Apu* live_target( int index, int* local );
+	int vrc6_osc_of( int index ) const;
 
 	// timing
 	Nes_Cpu::registers_t saved_state;

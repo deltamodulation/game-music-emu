@@ -10,6 +10,7 @@
 /* Modified 2026-11-05 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md */
 /* Modified 2026-11-11 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md */
 /* Modified 2026-12-07 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md */
+/* Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md */
 
 /* Game_Music_Emu 0.6.6 */
 #ifndef GME_H
@@ -329,16 +330,19 @@ sounds again from its next note on, or for the 2A03 / MMC5 from its next write o
 channel's fourth register). `period` = what the replacement plays, in the unit of
 gme_nsf_channel_state_t.period for that voice (0 = silent): for the 2A03 / MMC5 squares and the
 2A03 triangle the 11-bit timer period (1789773 / (16 * (period + 1)) Hz for a square,
-1789773 / (32 * (period + 1)) Hz for the triangle at the NTSC clock). The largest value accepted
-is that of the voice's chip: 0x7FF for the 2A03 and MMC5, 0x1000 for VRC6, 0xFFF for S5B,
-0xFFFF for VRC7, FDS and N163.
-Only the 2A03's squares and triangle and the MMC5's squares are replaced so far; a call for
-another voice is handled like index -1 (nothing is replaced). A square plays the song voice's
-own control register (duty, volume or envelope) while the song voice sounds, and the one of
-its last note while it rests (with that note's largest volume, or its envelope started again
-on every call); it is silent until the song has sounded the voice once. It ignores the length
-counter and the sweep. The triangle plays whenever a period is given (no length counter, no
-linear counter, no $4015). The song voice keeps running exactly as if it were audible, and is
+1789773 / (32 * (period + 1)) Hz for the triangle at the NTSC clock); for the VRC6 the register
+value + 1 (1789773 / (16 * period) Hz for a square, 1789773 / (14 * period) Hz for the saw). The
+largest value accepted is that of the voice's chip: 0x7FF for the 2A03 and MMC5, 0x1000 for
+VRC6, 0xFFF for S5B, 0xFFFF for VRC7, FDS and N163.
+Only the 2A03's squares and triangle, the MMC5's squares and the VRC6's squares and saw are
+replaced so far; a call for another voice is handled like index -1 (nothing is replaced). A
+square plays the song voice's own control register (duty, volume or envelope) while the song
+voice sounds, and the one of its last note while it rests (with that note's largest volume, or
+its envelope started again on every call); it is silent until the song has sounded the voice
+once. It ignores the length counter and the sweep. The triangle plays whenever a period is
+given (no length counter, no linear counter, no $4015). The VRC6 saw does the same as a square
+with its accumulator rate in place of the volume; a VRC6 square is silent while the song voice
+has the mode bit (constant output) set. The song voice keeps running exactly as if it were audible, and is
 not affected by gme_mute_voices: the replacement ignores the mute mask, which stays in force
 for the song voice. Without a call, or with index -1 from the start, output is bit-identical to
 upstream. Returns an error string if `me` is not an NSF emulator or an argument is out of range
