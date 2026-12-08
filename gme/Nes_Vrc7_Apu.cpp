@@ -1,4 +1,4 @@
-// Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-09-12, 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #include "Nes_Vrc7_Apu.h"
 
 extern "C" {
@@ -14,6 +14,15 @@ static int const period = 36; // NES CPU clocks per FM clock
 Nes_Vrc7_Apu::Nes_Vrc7_Apu()
 {
 	opll = 0;
+	// nt-chiptune-player fork addition (Issue #2455): no live note, no outputs yet
+	live_ch   = -1;
+	live_r10  = 0;
+	live_r20  = 0;
+	live_out  = 0;
+	hold_mask = 0;
+	memset( song_regs, 0, sizeof song_regs );
+	for ( int i = 0; i < osc_count; ++i )
+		outs [i] = 0;
 }
 
 blargg_err_t Nes_Vrc7_Apu::init()
@@ -37,7 +46,10 @@ Nes_Vrc7_Apu::~Nes_Vrc7_Apu()
 void Nes_Vrc7_Apu::set_output( Blip_Buffer* buf )
 {
 	for ( int i = 0; i < osc_count; ++i )
-		oscs [i].output = buf;
+	{
+		outs [i] = buf; // nt-chiptune-player fork addition (Issue #2455): see osc_output
+		oscs [i].output = (i == live_ch) ? live_out : buf;
+	}
 	output_changed();
 }
 
@@ -65,6 +77,18 @@ void Nes_Vrc7_Apu::output_changed()
 
 void Nes_Vrc7_Apu::reset()
 {
+	// nt-chiptune-player fork addition (Issue #2455): the reset drops the live note; the channel
+	// played by hand gets its own output back (its level is cleared below with the others').
+	if ( live_ch >= 0 )
+		oscs [live_ch].output = outs [live_ch];
+	live_ch   = -1;
+	live_r10  = 0;
+	live_r20  = 0;
+	live_out  = 0;
+	hold_mask = 0;
+	memset( song_regs, 0, sizeof song_regs );
+	output_changed();
+
 	addr      = 0;
 	next_time = 0;
 	mono.last_amp = 0;
@@ -99,8 +123,171 @@ void Nes_Vrc7_Apu::write_data( blip_time_t time, int data )
 	if ( time > next_time )
 		run_until( time );
 
+	// nt-chiptune-player fork addition (Issue #2455): the write seam of the live note. The
+	// snapshot copy (oscs [].regs, inst) above keeps the song's writes as they are.
+	data = seam( addr, data );
+	if ( data < 0 )
+		return;
+
 	OPLL_writeIO( (OPLL *) opll, 0, addr );
 	OPLL_writeIO( (OPLL *) opll, 1, data );
+}
+
+// nt-chiptune-player fork addition (Issue #2455 / ADR 0161, Issue #2445 addendum, decision 1.2):
+// the write seam. Records the song's $10+ch / $20+ch and returns what goes to the OPLL instead
+// of `data` (-1 = nothing). For the channel played by hand, $10+ch is dropped and $20+ch keeps
+// only the song's sustain bit, with the key, block and F-number bit 8 of the live note. For a
+// channel the live note has left, the song's key is held off until the song's next key 0 -> 1
+// (the OPLL's key is level-sensitive: passing the song's key would start the song's note from
+// the middle). $30+ch and the instrument registers pass unchanged (decision 2: the volume and
+// instrument are the song's).
+int Nes_Vrc7_Apu::seam( int reg, int data )
+{
+	if ( (0x19 <= reg && reg <= 0x1F) || (0x29 <= reg && reg <= 0x2F) )
+		reg -= 9; // the OPLL's mirror registers (same folding as OPLL_writeReg)
+	int const type = (reg >> 4) - 1; // 0 = $10+ch, 1 = $20+ch
+	int const ch   = reg & 15;
+	if ( (unsigned) type >= 2 || ch >= osc_count )
+		return data;
+	int const prev = song_regs [ch] [1];
+	song_regs [ch] [type] = (uint8_t) data;
+	if ( ch == live_ch )
+		return type ? (data & 0x20) | live_r20 : -1;
+	if ( type && (hold_mask >> ch & 1) )
+	{
+		if ( (data & 0x10) && !(prev & 0x10) )
+			hold_mask &= ~(1u << ch); // the song's next key 0 -> 1: the channel is the song's again
+		else
+			data &= ~0x10;
+	}
+	return data;
+}
+
+// nt-chiptune-player fork addition (Issue #2455): a register write straight to the OPLL (the
+// address latch of write_reg is left alone).
+void Nes_Vrc7_Apu::opll_write( int reg, int data )
+{
+	OPLL_writeReg( (OPLL *) opll, reg, (uint8_t) data );
+}
+
+// nt-chiptune-player fork addition (Issue #2455): writes the live note's $10+ch / $20+ch (with
+// the song's sustain bit) to the OPLL.
+void Nes_Vrc7_Apu::live_write()
+{
+	opll_write( 0x10 + live_ch, live_r10 );
+	opll_write( 0x20 + live_ch, (song_regs [live_ch] [1] & 0x20) | live_r20 );
+}
+
+// nt-chiptune-player fork addition (Issue #2455): the F-number and block for the normalized
+// period `period` (hz = 1789772.5 / (period + 1) = fnum * 3579545 / (2^(19 - block) * 72), the
+// inverse of get_osc_state), rounded, in the lowest block whose F-number fits 9 bits. false when
+// even block 7 needs an F-number above 511 (period < 288, above about 6.2 kHz): such a note is not
+// played (ADR 0161, Issue #2445 addendum, decision 9.1 -- not clamped to the highest note).
+static bool live_fnum_block( int period, int* fnum, int* block )
+{
+	for ( int b = 0; b < 8; ++b )
+	{
+		long const f = ((36L << (19 - b)) * 2 + (period + 1)) / (2L * (period + 1));
+		if ( f <= 511 )
+		{
+			*fnum  = (int) f;
+			*block = b;
+			return true;
+		}
+	}
+	return false;
+}
+
+// nt-chiptune-player fork addition (Issue #2455 / ADR 0161): see the header. A different note
+// keys off and on again at once, so the OPLL starts the envelope from its head (emu2413's slotOn
+// always enters DAMP, whatever the slot was doing; unlike ymfm no synthesis in between is
+// needed). The same note again changes nothing (no restart while held, as with MDX).
+void Nes_Vrc7_Apu::live_set( int index, int period, Blip_Buffer* out )
+{
+	if ( live_ch >= 0 && index != live_ch )
+	{
+		// release: the song's last F-number and block go back to the OPLL with the key off
+		int const ch = live_ch;
+		live_ch = -1;
+		opll_write( 0x10 + ch, song_regs [ch] [0] );
+		opll_write( 0x20 + ch, song_regs [ch] [1] & ~0x10 );
+		hold_mask |= 1u << ch;
+		reroute( ch, outs [ch] );
+	}
+	if ( index < 0 )
+		return;
+
+	if ( index != live_ch )
+	{
+		// take: the song's note on the channel is keyed off
+		live_ch   = index;
+		hold_mask &= ~(1u << index);
+		live_r10  = song_regs [index] [0];
+		live_r20  = song_regs [index] [1] & 0x0F;
+		live_write();
+	}
+
+	int fnum  = 0;
+	int block = 0;
+	if ( period && live_fnum_block( period, &fnum, &block ) )
+	{
+		int const r10 = fnum & 0xFF;
+		int r20 = 0x10 | block << 1 | fnum >> 8;
+		if ( r10 != live_r10 || r20 != live_r20 )
+		{
+			if ( live_r20 & 0x10 )
+			{
+				live_r20 &= ~0x10;
+				live_write();
+			}
+			live_r10 = r10;
+			live_r20 = r20;
+			live_write();
+		}
+	}
+	else if ( live_r20 & 0x10 )
+	{
+		live_r20 &= ~0x10; // silent: key off, keeping the pitch
+		live_write();
+	}
+	live_output( out );
+}
+
+// nt-chiptune-player fork addition (Issue #2455): the output of the channel played by hand.
+void Nes_Vrc7_Apu::live_output( Blip_Buffer* out )
+{
+	live_out = out;
+	if ( live_ch >= 0 )
+		reroute( live_ch, out );
+}
+
+// nt-chiptune-player fork addition (Issue #2455): sends channel `i` to `out`. Every channel's
+// level is first taken off the buffer it went to (at the next sample to synthesize) and starts
+// again from 0, so no DC is left behind on any buffer whether the outputs end up on the mono
+// path or one per channel.
+void Nes_Vrc7_Apu::reroute( int i, Blip_Buffer* out )
+{
+	if ( oscs [i].output == out )
+		return;
+	if ( mono.output )
+	{
+		if ( mono.last_amp )
+			synth.offset( next_time, -mono.last_amp, mono.output );
+	}
+	else
+	{
+		for ( int c = 0; c < osc_count; ++c )
+		{
+			Vrc7_Osc& osc = oscs [c];
+			if ( osc.output && osc.last_amp )
+				synth.offset( next_time, -osc.last_amp, osc.output );
+		}
+	}
+	mono.last_amp = 0;
+	for ( int c = 0; c < osc_count; ++c )
+		oscs [c].last_amp = 0;
+	oscs [i].output = out;
+	output_changed();
 }
 
 // nt-chiptune-player fork addition: read-only snapshot of oscillator `index`'s

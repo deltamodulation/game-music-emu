@@ -2,6 +2,7 @@
 
 // Konami VRC7 sound chip emulator
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #ifndef NES_VRC7_APU_H
 #define NES_VRC7_APU_H
@@ -34,6 +35,20 @@ public:
 	void write_reg( int reg );
 	void write_data( blip_time_t, int data );
 
+	// nt-chiptune-player fork addition (Issue #2455 / ADR 0161): live note for the play mode.
+	// The VRC7 has no oscillator beside the OPLL to play a note with, so FM channel `index`
+	// (0-5; -1 = none) is played by hand through a write seam instead (see seam()): the OPLL's
+	// own channel plays `period` (the normalized period of get_osc_state, hz = 1789772.5 /
+	// (period + 1); 0 = silent) with the song's instrument, volume and sustain, and its output
+	// goes to `out` (the channel's real, unmuted output). The song's F-number, block and key
+	// for that channel are held back from the OPLL while it is played; on release the song's
+	// last F-number and block go back to the OPLL and the song's channel sounds again from its
+	// next key 0 -> 1. See NTCP-MODIFICATIONS.md.
+	int  live_channel() const { return live_ch; }
+	// Call between frames.
+	void live_set( int index, int period, Blip_Buffer* out );
+	void live_output( Blip_Buffer* out );
+
 public:
 	Nes_Vrc7_Apu();
 	~Nes_Vrc7_Apu();
@@ -63,6 +78,19 @@ private:
 
 	Blip_Synth<blip_med_quality,1> synth;
 
+	// nt-chiptune-player fork addition (Issue #2455): live note state (see live_set).
+	int live_ch;                       // FM channel played by hand, -1 = none
+	int live_r10;                      // its $10+ch (F-number bits 0-7) ...
+	int live_r20;                      // ... and $20+ch without the sustain bit (key, block, F-number bit 8)
+	Blip_Buffer* live_out;             // its output
+	unsigned hold_mask;                // channels whose song key is held off until the song's next key 0 -> 1
+	uint8_t song_regs [osc_count] [2]; // the song's last $10+ch / $20+ch, mirrors folded
+	Blip_Buffer* outs [osc_count];     // each channel's output as given by set_output / osc_output
+	int  seam( int reg, int data );
+	void opll_write( int reg, int data );
+	void live_write();
+	void reroute( int index, Blip_Buffer* out );
+
 	void run_until( blip_time_t );
 	void output_changed();
 };
@@ -78,7 +106,8 @@ struct vrc7_snapshot_t
 inline void Nes_Vrc7_Apu::osc_output( int i, Blip_Buffer* buf )
 {
 	assert( (unsigned) i < osc_count );
-	oscs [i].output = buf;
+	outs [i] = buf; // nt-chiptune-player fork addition (Issue #2455): the channel played by hand keeps live_out
+	oscs [i].output = (i == live_ch) ? live_out : buf;
 	output_changed();
 }
 

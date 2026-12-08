@@ -1579,6 +1579,81 @@ above).
 Files touched: `gme/Nes_Fme7_Apu.h`, `gme/Nes_Fme7_Apu.cpp`, `gme/Nsf_Emu.h`,
 `gme/Nsf_Emu.cpp`, `gme/gme.h`, `NTCP-MODIFICATIONS.md`.
 
+### 2026-12-08 -- NSF: play one channel of the VRC7 by hand (the "live note" of the play mode) (nt-chiptune-player#2455)
+
+Extends the entries above (`gme_nsf_set_live_note`, nt-chiptune-player#2446,
+#2453 and #2454) to the six VRC7 FM channels (in the voice order of
+`set_voice` / `gme_nsf_channel_state`: after every other chip's). No new C API
+function, no change to `gme.exports` or to any public structure; `period` for a
+VRC7 voice is in the unit `gme_nsf_channel_state_t.period` already has there,
+the normalized period of `get_osc_state` (1789772.5 / (period + 1) Hz; 0 to
+0xFFFF, the range the entry point already checked). A period below 288 (above
+about 6.2 kHz) cannot be expressed with a 9-bit F-number and a 3-bit block and
+is silent (not clamped to the highest note).
+**Not calling the entry point, or calling it with `index` = -1 from the start,
+leaves the output bit-identical to upstream** (checked the same way as the
+entries above: the nt-chiptune-player output-version digests for NSF and VGM,
+the `Golden` table, and the real-data NSF files -- including the VRC7 ones --
+and NES-APU VGM files before and after this patch, all unchanged). The VGM
+path does not use `Nes_Vrc7_Apu` (the VRC7 of a VGM file is a YM2413), and
+`ext/emu2413` is not modified.
+
+Unlike the 2A03, the VRC6 and the S5B, the VRC7 gets **no oscillator beside
+the chip** (ADR 0161 of nt-chiptune-player, Issue #2445 addendum, decision
+1.2): the OPLL's own channel plays the note, through a write seam.
+
+- `Nes_Vrc7_Apu::write_data` passes every write through `seam()` after the
+  snapshot copy (`oscs [].regs`, `inst`) is updated and before the OPLL gets
+  it, so the snapshot, `get_osc_state` and everything derived from them keep
+  following the song. `seam()` records the song's last `$10+ch` and `$20+ch`
+  (`song_regs`, with the OPLL's mirror registers `$19-$1F` / `$29-$2F` folded
+  as `OPLL_writeReg` does). For the channel played by hand it drops `$10+ch`
+  and replaces `$20+ch` by the live note's key, block and F-number bit 8,
+  keeping only the song's sustain bit (bit 5). `$30+ch` (instrument and
+  volume) and the instrument registers `$00-$07` pass unchanged: the live note
+  plays the song channel's instrument and volume as they are now, also before
+  the song has sounded that channel (no "silent until the song has played the
+  voice" rule here).
+- `live_set` writes the OPLL directly (`OPLL_writeReg`, leaving the address
+  latch of `write_reg` alone). Taking a channel keys the song's note off; a
+  new note keys off and on again in the same write boundary (emu2413's
+  `slotOn` always enters DAMP, so the envelope starts from its head; no
+  synthesis in between is needed, unlike ymfm); the same note again changes
+  nothing; period 0 (or one below 288) keys off and keeps the pitch.
+- When the live note moves away (or `index` = -1) the song's last F-number
+  and block go back to the OPLL with the key off, and the song's key on that
+  channel is held off (`hold_mask`) until the song's next key 0 -> 1 in
+  `$20+ch`: the OPLL's key is level-sensitive, and passing a key-on rewrite in
+  the middle of the song's note would start that note from the middle.
+- Output: the channel played by hand goes to the voice's real (unmuted)
+  buffer (`live_out`), ignoring the mute mask; `osc_output` / `set_output`
+  record the buffer the host gave (`outs`). When a channel's buffer changes
+  (`reroute`), every channel's level is first taken off the buffer it went to
+  (mono path or one per channel) and starts again from 0, so no DC is left on
+  any buffer. Without a mute mask the live buffer is the one every channel
+  already uses, so nothing is rerouted and the mono path stays as upstream.
+- Every new field is set in the constructor and in `reset()`, so nothing of it
+  is read uninitialized. `reset()` (via `start_track`) drops the live note,
+  the hold and the routing.
+- `Nsf_Emu`: `vrc7_osc_of` (the VRC7 channel of a voice, same order as
+  `set_voice`), `set_live_note` hands a VRC7 voice to `vrc7->live_set` (and
+  lets go of it when another voice or -1 is selected), `set_voice` keeps the
+  VRC7 live channel on the unmuted buffer when the mute mask changes (the S5B
+  branch there now also checks `fme7->live_channel()`, which was implied
+  before because no other chip followed it).
+
+Classification (ADR 0023): the same as the entries above -- no new
+classification; the three conditions for behavior-changing patches apply:
+(i) the output of every call path that does not use the entry point is
+unchanged (see above), (ii) the submodule-bump tripwire table in
+`core/src/hes/hes_engine.h` lists it (L-44), (iii) this entry plus the dated
+LGPL-2.1 section 2(b) notice at the top of each modified file (`Nsf_Emu.h`,
+`Nsf_Emu.cpp` and `gme.h` already carry the 2026-12-08 notice of the entries
+above).
+
+Files touched: `gme/Nes_Vrc7_Apu.h`, `gme/Nes_Vrc7_Apu.cpp`, `gme/Nsf_Emu.h`,
+`gme/Nsf_Emu.cpp`, `gme/gme.h`, `NTCP-MODIFICATIONS.md`.
+
 ## Known upstream bugs (not modified)
 
 Bugs found in upstream code during nt-chiptune-player development that this fork
