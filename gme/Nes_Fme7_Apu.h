@@ -2,12 +2,14 @@
 
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef NES_FME7_APU_H
 #define NES_FME7_APU_H
 
 #include "blargg_common.h"
 #include "Blip_Buffer.h"
 #include "gme.h" // nt-chiptune-player fork addition: gme_nsf_channel_state_t
+#include <string.h> // nt-chiptune-player fork addition (Issue #2454): memset in the constructor
 
 struct fme7_apu_state_t
 {
@@ -34,6 +36,18 @@ public:
 	// current raw state, for visualization (see gme_nsf_channel_state in gme.h).
 	void get_osc_state( int index, struct gme_nsf_channel_state_t* out ) const;
 	void load_state( fme7_apu_state_t const& );
+
+	// nt-chiptune-player fork addition (Issue #2454 / ADR 0161): live note for the play mode,
+	// the S5B counterpart of Nes_Apu::live_set. Tone `index` (0-2; -1 = none) is played by hand:
+	// its own channel keeps running exactly as before but into `sink` (a buffer nothing reads)
+	// instead of its output, and an extra tone plays `period` (the 12-bit tone period, the unit of
+	// get_osc_state's `period`; 0 = silent) into `out` (the channel's real, unmuted output).
+	// See NTCP-MODIFICATIONS.md.
+	void live_sink( Blip_Buffer* b ) { sink = b; }
+	int  live_channel() const { return live_ch; }
+	// Call between frames.
+	void live_set( int index, int period, Blip_Buffer* out );
+	void live_output( Blip_Buffer* out );
 
 	// Mask and addresses of registers
 	static const unsigned int addr_mask = 0xE000;
@@ -66,6 +80,34 @@ private:
 	Blip_Synth<blip_good_quality,1> synth;
 
 	void run_until( blip_time_t );
+	// nt-chiptune-player (Issue #2454): the body of run_until()'s loop for one tone, so that the
+	// live tone runs the same code (same arithmetic as upstream).
+	void run_tone( Blip_Buffer*, int volume, unsigned period, int& last_amp, uint8_t& phase,
+			uint16_t& delay, blip_time_t end_time );
+
+	// nt-chiptune-player fork addition (Issue #2454): live note state (see live_set).
+	int live_ch;            // tone played by hand, -1 = none
+	int live_period;        // its 12-bit period, 0 = silent
+	int live_vol;           // its volume (amp_table index), set by live_refresh
+	Blip_Buffer* live_out;  // the live tone's output
+	int live_last_amp;      // the live tone's phase, delay and level, as phases [] / delays [] /
+	uint8_t live_phase;     // oscs [].last_amp are for the song's tones
+	uint16_t live_delay;
+	unsigned sink_mask;     // tones whose output goes to `sink`: the live one and those waiting
+	                        // for their next note after the live note moved away
+	Blip_Buffer* sink;
+	Blip_Buffer* outs [osc_count]; // the outputs osc_output() was given
+	// Per tone: the visualization's keyon as last seen (`on`) and the largest volume of the
+	// current / last note (`max`; 0 until the song sounds the tone).
+	struct live_note_t { bool on; unsigned char max; };
+	live_note_t notes [osc_count];
+
+	bool osc_sounding( int index ) const;
+	void notes_changed();
+	void route_output( int index );
+	void live_refresh();
+	void live_stop();
+	void live_clear();
 };
 
 inline void Nes_Fme7_Apu::volume( double v )
@@ -81,6 +123,17 @@ inline void Nes_Fme7_Apu::treble_eq( blip_eq_t const& eq )
 inline void Nes_Fme7_Apu::osc_output( int i, Blip_Buffer* buf )
 {
 	assert( (unsigned) i < osc_count );
+	// nt-chiptune-player fork addition (Issue #2454): remember the output, and keep a tone
+	// whose output the live note took away on the sink (route_output).
+	outs [i] = buf;
+	route_output( i );
+}
+
+inline void Nes_Fme7_Apu::route_output( int i )
+{
+	Blip_Buffer* buf = outs [i];
+	if ( buf && (sink_mask >> i & 1) )
+		buf = sink;
 	oscs [i].output = buf;
 }
 
@@ -92,6 +145,16 @@ inline void Nes_Fme7_Apu::output( Blip_Buffer* buf )
 
 inline Nes_Fme7_Apu::Nes_Fme7_Apu()
 {
+	// nt-chiptune-player fork addition (Issue #2454): no live note; set before output() below,
+	// which routes through sink_mask. live_clear() sets every field of the live tone, so nothing
+	// of it is ever read uninitialized.
+	live_ch = -1;
+	live_period = 0;
+	sink_mask = 0;
+	sink = NULL;
+	live_clear();
+	memset( notes, 0, sizeof notes );
+
 	output( NULL );
 	volume( 1.0 );
 	reset();
@@ -111,6 +174,7 @@ inline void Nes_Fme7_Apu::write_data( blip_time_t time, int data )
 
 	run_until( time );
 	regs [latch] = data;
+	notes_changed(); // nt-chiptune-player fork addition (Issue #2454)
 }
 
 inline void Nes_Fme7_Apu::end_frame( blip_time_t time )

@@ -1503,6 +1503,82 @@ LGPL-2.1 section 2(b) notice at the top of each modified file.
 Files touched: `gme/Nes_Vrc6_Apu.h`, `gme/Nes_Vrc6_Apu.cpp`, `gme/Nsf_Emu.h`,
 `gme/Nsf_Emu.cpp`, `gme/gme.h`, `NTCP-MODIFICATIONS.md`.
 
+### 2026-12-08 -- NSF: play one tone of the S5B by hand (the "live note" of the play mode) (nt-chiptune-player#2454)
+
+Extends the entry above (`gme_nsf_set_live_note`, nt-chiptune-player#2446 and
+#2453) to the three S5B (Sunsoft 5B / FME-7) tones A, B and C (in the voice
+order of `set_voice` / `gme_nsf_channel_state`: after the 2A03's, the VRC6's
+and the N163's). No new C API function, no change to `gme.exports` or to any
+public structure; `period` for an S5B voice is in the unit
+`gme_nsf_channel_state_t.period` already has there, the 12-bit tone period
+(1 to 0xFFF, the range the entry point already checked; 1789773 / (32 * period)
+Hz, no +1; as for the song, a period below 4 is silent).
+**Not calling the entry point, or calling it with `index` = -1 from the start,
+leaves the output bit-identical to upstream** (checked the same way as the
+entries above: the nt-chiptune-player output-version digests for NSF and VGM,
+the `Golden` table, and the real-data NSF files -- including the S5B ones --
+and NES-APU VGM files before and after this patch, all unchanged). The VGM
+path (`gme_apu_*`) does not use `Nes_Fme7_Apu`.
+
+What changed (the tone synthesis itself is untouched):
+
+- The body of `Nes_Fme7_Apu::run_until`'s loop, from the period on, moved
+  unchanged into `run_tone( Blip_Buffer*, int volume, unsigned period,
+  int& last_amp, uint8_t& phase, uint16_t& delay, blip_time_t )`, called for
+  each song tone with its own `oscs [i].last_amp`, `phases [i]` and
+  `delays [i]` (same arithmetic, same order of `synth` calls), so that the
+  live tone runs the same code.
+- `Nes_Fme7_Apu` gains a 4th tone for the live note (`live_period`,
+  `live_phase`, `live_delay`, `live_last_amp`, run by `run_tone` after the
+  three song tones on the same synth), which plays in place of the selected
+  tone and writes to the voice's real (unmuted) output buffer, ignoring the
+  mute mask.
+- As for the 2A03 and the VRC6, the song tone is **not** disconnected: while
+  selected, its output goes to the discard buffer (`Nsf_Emu::mute_sink_`)
+  instead of the real buffer, so its phase and delay keep running exactly as
+  if it were audible; at the moment it is selected, the level it left in the
+  real buffer (`last_amp`) is brought back to zero there.
+- `Nes_Fme7_Apu::osc_output` records the buffer the host gave (`outs`) and
+  routes through `route_output`; for a tone not selected the routing is the
+  same as upstream.
+- When the live note moves away (or `index` = -1) the live tone's level is
+  brought back to zero in its buffer and the song tone stays on the discard
+  buffer until its next note: a keyon false -> true (`osc_sounding`, now also
+  used by `get_osc_state` for its `enabled`, same expression as before: tone
+  or noise on in the mixer, and a non-zero `amp_table` volume). It then
+  returns to its real output from level 0.
+- Volume (decision V2 of nt-chiptune-player ADR 0161): the live tone plays the
+  song tone's own volume (R8-R10 bits 0-3) while the song tone sounds, and the
+  largest volume of its last note while it rests. A tone the song has not
+  played yet stays silent. It is silent while the song tone is noise only
+  (tone off, noise on in the mixer R7) or in envelope mode (R8-R10 bit 4):
+  this emulator plays neither noise nor the envelope. The S5B has no duty.
+- The live tone's every field is set in the constructor, in `reset()` and
+  whenever `live_set` takes a tone (`live_clear`), so nothing of it is read
+  uninitialized (cf. the `reg_written` fix of the 2A03 entry).
+- Bookkeeping (`notes`: keyon and largest volume of the last note per tone)
+  is updated after every register write (the S5B keyon depends on the
+  registers only); it never reaches the output on its own.
+- `Nes_Fme7_Apu::reset()` (via `start_track`) drops the live note and the
+  routing.
+- `Nsf_Emu`: `fme7_osc_of` (the S5B tone of a voice, same order as
+  `set_voice`), `set_live_note` hands an S5B voice to `fme7->live_set` (and
+  lets go of it when another voice or -1 is selected), `set_voice` keeps the
+  S5B live tone on the unmuted buffer when the mute mask changes, `load_`
+  hands `mute_sink_` to `fme7`.
+
+Classification (ADR 0023): the same as the entries above -- no new
+classification; the three conditions for behavior-changing patches apply:
+(i) the output of every call path that does not use the entry point is
+unchanged (see above), (ii) the submodule-bump tripwire table in
+`core/src/hes/hes_engine.h` lists it (L-43), (iii) this entry plus the dated
+LGPL-2.1 section 2(b) notice at the top of each modified file (`Nsf_Emu.h`,
+`Nsf_Emu.cpp` and `gme.h` already carry the 2026-12-08 notice of the entry
+above).
+
+Files touched: `gme/Nes_Fme7_Apu.h`, `gme/Nes_Fme7_Apu.cpp`, `gme/Nsf_Emu.h`,
+`gme/Nsf_Emu.cpp`, `gme/gme.h`, `NTCP-MODIFICATIONS.md`.
+
 ## Known upstream bugs (not modified)
 
 Bugs found in upstream code during nt-chiptune-player development that this fork

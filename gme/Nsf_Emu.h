@@ -97,11 +97,12 @@ protected:
 	bool pal_only;
 	// nt-chiptune-player fork addition (Issue #2446): the voice played by hand (-1 = none) and
 	// the APU that plays it (apu, or mmc5 for the MMC5 squares; 0 for a VRC6 voice, which vrc6
-	// plays -- Issue #2453).
+	// plays -- Issue #2453 -- and for an S5B voice, which fme7 plays -- Issue #2454).
 	int live_voice_;
 	Nes_Apu* live_apu_;
 	Nes_Apu* live_target( int index, int* local );
 	int vrc6_osc_of( int index ) const;
+	int fme7_osc_of( int index ) const;
 
 	// timing
 	Nes_Cpu::registers_t saved_state;
