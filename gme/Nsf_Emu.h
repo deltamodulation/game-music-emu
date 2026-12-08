@@ -106,6 +106,7 @@ protected:
 	int vrc6_osc_of( int index ) const;
 	int fme7_osc_of( int index ) const;
 	int fds_osc_of( int index ) const;  // Issue #2456
+	int namco_osc_of( int index ) const; // Issue #2457
 	int vrc7_osc_of( int index ) const; // Issue #2455
 
 	// timing

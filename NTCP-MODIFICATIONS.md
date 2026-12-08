@@ -1750,6 +1750,93 @@ above).
 Files touched: `gme/Nes_Fds_Apu.h`, `gme/Nes_Fds_Apu.cpp`, `gme/Nsf_Emu.h`,
 `gme/Nsf_Emu.cpp`, `gme/gme.h`, `NTCP-MODIFICATIONS.md`.
 
+### 2026-12-08 -- NSF: play one channel of the N163 by hand (the "live note" of the play mode) (nt-chiptune-player#2457)
+
+Extends the entries above (`gme_nsf_set_live_note`, nt-chiptune-player#2446,
+#2453, #2454, #2455 and #2456) to the eight N163 (Namco 163) channels (in the
+voice order of `set_voice` / `gme_nsf_channel_state`: after the 2A03's and the
+VRC6's, oscillator 0 first). No new C API function, no change to
+`gme.exports` or to any public structure; `period` for an N163 voice is in the
+unit `gme_nsf_channel_state_t.period` already has there, the normalized period
+of `get_osc_state` (1789773 / (period + 1) Hz; 0 to 0xFFFF, the range the
+entry point already checked). The live oscillator's 18-bit frequency is the
+inverse with the channel count and wave length **of the moment**, recomputed on
+every synthesis: round(983040 * channels * length / (period + 1)) (so the pitch
+stays when the song changes the channel count or the wave length). A frequency
+the song's channel could not play -- above 0x3FFFF, or below `run_until`'s
+floor of 64 * channels -- and a period of 0 or below are silent (not clamped,
+and no division by zero).
+**Not calling the entry point, or calling it with `index` = -1 from the start,
+leaves the output bit-identical to upstream** (checked the same way as the
+entries above: the nt-chiptune-player output-version digests for NSF and VGM,
+the `Golden` table, and the real-data NSF files -- including the N163 ones --
+and NES-APU VGM files before and after this patch, all unchanged). The VGM
+path (`gme_apu_*`, Ntcp_Apu_Api.cpp) does not use `Nes_Namco_Apu`.
+
+As for the 2A03, the VRC6, the S5B and the FDS, the N163 gets **an oscillator
+beside the chip** (ADR 0161 of nt-chiptune-player, Issue #2445 addendum,
+decision 1.1): a ninth `Namco_Osc` (`live_osc`).
+
+- The live oscillator runs at the end of `run_until`, over the same span, the
+  same way `run_until` runs a channel (one wave step every
+  `resampled_duration( 983040 ) / freq * channels`), with its own position,
+  delay and level. It **reads** the selected channel's wave length, wave place,
+  volume and the 128-byte RAM as they are now and never writes them, so every
+  song write still goes to the song's N163 and the song's channels run exactly
+  as if no live note were used. It is not counted in the active channel count
+  (`$7F` bits 4-6 are the song's).
+- Reads stay inside the RAM: the nibble address (`wave_pos + place`) wraps at
+  8 bits, as on the chip, and the position is brought inside the wave length of
+  the moment before it is read (the song may shrink the wave while the live
+  note plays). The song channels' own read (`wave_pos + place` without the
+  wrap, which can index past the RAM when place + length > 256) is upstream's
+  and is left as it is (nt-chiptune-player#2452).
+- Volume (decision V2 of nt-chiptune-player ADR 0161): the song channel's
+  volume while the song's note sounds, and the largest volume of its last note
+  while it rests (`notes[i].max`). Before the song has sounded the channel it
+  stays silent. A channel outside the active count is played the same way (its
+  last note's largest volume once the song has sounded it). A silent live note
+  brings its level back to zero. A new note changes only the period, not the
+  position (no click).
+- The song's channel is **not** disconnected: while selected, its output goes
+  to the discard buffer (`Nsf_Emu::mute_sink_`, `sink`) instead of the real
+  buffer (`sink_mask`, `route_output`; `osc_output` records the buffer the
+  host gave in `outs`); at the moment it is selected, the level it left in the
+  real buffer (`last_amp`) is brought back to zero there. The live oscillator
+  writes to the voice's real (unmuted) output buffer, ignoring the mute mask.
+- When the live note moves away (or `index` = -1) the live oscillator's level
+  is brought back to zero in its buffer and the song's channel stays on the
+  discard buffer until its next note: a keyon false -> true (`osc_sounding`,
+  now also used by `get_osc_state` for its `enabled`, same expression as
+  before: in the active range, wave-length gate, volume, and the frequency
+  floor), from level 0.
+- Bookkeeping (`notes[i].on`, `notes[i].max`) is updated after every write to
+  the data port (the keyon only changes on a write); it never reaches the
+  output on its own.
+- `live_set` treats an `index` outside 0-7 as -1, and a `period` outside
+  0-0xFFFF as 0. Every new field is set in the constructor (before
+  `output( NULL )`, which routes through `sink_mask`), in `reset()` and
+  whenever `live_set` takes a channel (`live_clear`), so nothing of it is read
+  uninitialized. `reset()` (via `start_track`) drops the live note and the
+  routing.
+- `Nsf_Emu`: `namco_osc_of` (the N163 channel of a voice, same order as
+  `set_voice`), `set_live_note` hands an N163 voice to `namco->live_set` (and
+  lets go of it when another voice or -1 is selected), `set_voice` keeps the
+  N163 live oscillator on the unmuted buffer when the mute mask changes,
+  `load_` hands `mute_sink_` to `namco`.
+
+Classification (ADR 0023): the same as the entries above -- no new
+classification; the three conditions for behavior-changing patches apply:
+(i) the output of every call path that does not use the entry point is
+unchanged (see above), (ii) the submodule-bump tripwire table in
+`core/src/hes/hes_engine.h` lists it (L-46), (iii) this entry plus the dated
+LGPL-2.1 section 2(b) notice at the top of each modified file (`Nsf_Emu.h`,
+`Nsf_Emu.cpp` and `gme.h` already carry the 2026-12-08 notice of the entries
+above).
+
+Files touched: `gme/Nes_Namco_Apu.h`, `gme/Nes_Namco_Apu.cpp`, `gme/Nsf_Emu.h`,
+`gme/Nsf_Emu.cpp`, `gme/gme.h`, `NTCP-MODIFICATIONS.md`.
+
 ## Known upstream bugs (not modified)
 
 Bugs found in upstream code during nt-chiptune-player development that this fork

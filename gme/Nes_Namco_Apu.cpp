@@ -1,5 +1,6 @@
 // Nes_Snd_Emu 0.1.8. http://www.slack.net/~ant/
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Nes_Namco_Apu.h"
 
@@ -20,6 +21,14 @@ Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA */
 
 Nes_Namco_Apu::Nes_Namco_Apu()
 {
+	// nt-chiptune-player fork addition (Issue #2457): no live note; set before output(), which
+	// routes through sink_mask. reset() below sets the rest.
+	live_ch = -1;
+	live_period = 0;
+	sink_mask = 0;
+	sink = NULL;
+	live_clear();
+	memset( notes, 0, sizeof notes );
 	output( NULL );
 	volume( 1.0 );
 	reset();
@@ -41,6 +50,19 @@ void Nes_Namco_Apu::reset()
 		osc.last_amp = 0;
 		osc.wave_pos = 0;
 	}
+
+	// nt-chiptune-player fork addition (Issue #2457): a restart drops the live note and puts the
+	// song's channels back on their own outputs. Nothing changes unless a live note was used.
+	live_ch = -1;
+	live_period = 0;
+	if ( sink_mask )
+	{
+		sink_mask = 0;
+		for ( i = 0; i < osc_count; i++ )
+			route_output( i );
+	}
+	memset( notes, 0, sizeof notes );
+	live_clear();
 }
 
 void Nes_Namco_Apu::output( Blip_Buffer* buf )
@@ -143,6 +165,9 @@ void Nes_Namco_Apu::run_until( blip_time_t nes_end_time )
 		osc.delay = time - end_time;
 	}
 
+	if ( live_ch >= 0 )
+		run_live( nes_end_time ); // nt-chiptune-player (Issue #2457)
+
 	last_time = nes_end_time;
 }
 
@@ -172,16 +197,11 @@ void Nes_Namco_Apu::get_osc_state( int index, gme_nsf_channel_state_t* out ) con
 	Namco_Osc const& osc = oscs[index];
 
 	int const active_oscs = (reg [0x7F] >> 4 & 7) + 1;
-	bool const in_active_range = index >= osc_count - active_oscs;
 	const uint8_t* osc_reg = &reg [index * 8 + 0x40];
 	int const volume = osc_reg [7] & 15;
-	bool const freq_gate = (osc_reg [4] & 0xE0) != 0;
 	int32_t const freq = (osc_reg [4] & 3) * 0x10000 + osc_reg [2] * 0x100L + osc_reg [0];
-	// mirrors run_until()'s `if ( freq < 64 * active_oscs ) continue;` guard.
-	bool const freq_above_floor = freq >= 64 * active_oscs;
 
-	out->enabled = (unsigned char)
-		(in_active_range && freq_gate && volume != 0 && freq_above_floor);
+	out->enabled = (unsigned char) osc_sounding( index ); // Issue #2457: shared with notes_changed
 	out->channel_vol = out->enabled ? (unsigned char) volume : 0;
 	out->period = 0;
 	if ( out->enabled )
@@ -207,3 +227,185 @@ void Nes_Namco_Apu::get_osc_state( int index, gme_nsf_channel_state_t* out ) con
 	out->gain_l = out->gain_r = out->enabled ? osc.last_amp : 0;
 }
 
+
+// nt-chiptune-player fork addition (Issue #2457 / ADR 0161): the live note. See the header and
+// Nes_Apu.cpp (Issue #2446), whose 2A03 live note this follows.
+
+// The keyon of channel `index` (the visualization's keyon, get_osc_state's enabled): in the active
+// range, the wave-length gate ($4x bits 5-7) set, a volume, and run_until()'s low-frequency floor.
+bool Nes_Namco_Apu::osc_sounding( int index ) const
+{
+	int const active_oscs = (reg [0x7F] >> 4 & 7) + 1;
+	const uint8_t* osc_reg = &reg [index * 8 + 0x40];
+	int32_t const freq = (osc_reg [4] & 3) * 0x10000 + osc_reg [2] * 0x100L + osc_reg [0];
+	// mirrors run_until()'s `if ( freq < 64 * active_oscs ) continue;` guard.
+	return index >= osc_count - active_oscs && (osc_reg [4] & 0xE0) && (osc_reg [7] & 15) &&
+			freq >= 64 * active_oscs;
+}
+
+// Note bookkeeping, run after every write (the keyon only changes on a write). It never reaches the
+// output unless a live note is used. A channel whose output the live note took away comes back at
+// its next note (keyon false -> true), from level 0 (what was in its output was brought to 0 when
+// it was taken away).
+void Nes_Namco_Apu::notes_changed()
+{
+	for ( int i = 0; i < osc_count; i++ )
+	{
+		live_note_t& n = notes [i];
+		bool const on = osc_sounding( i );
+		if ( on )
+		{
+			int const v = reg [i * 8 + 0x47] & 15;
+			if ( !n.on || v > n.max )
+				n.max = (unsigned char) v;
+			if ( !n.on && (sink_mask >> i & 1) && i != live_ch )
+			{
+				sink_mask &= ~(1u << i);
+				oscs [i].last_amp = 0;
+				route_output( i );
+			}
+		}
+		n.on = on;
+	}
+}
+
+// The live note's oscillator up to `nes_end_time`, the same way run_until() runs a channel: the
+// song's wave length, wave place and wave RAM, and the song's volume while the song's note sounds,
+// else the largest volume of its last note (ADR 0161, Issue #2445 addendum, decision 2, V2; 0
+// before the song has sounded the channel). Its frequency is the normalized period back to 18
+// bits with the channel count and wave length of now (the inverse of get_osc_state's
+// N = round(983040 * active * length / freq) - 1, rounded); a frequency the song's channel could
+// not play (above 0x3FFFF, or below run_until()'s floor of 64 * active) is silent. The nibble
+// address wraps at 8 bits (inside the 128-byte RAM, as on the chip), and the position is brought
+// inside the wave length of now before it is read.
+void Nes_Namco_Apu::run_live( blip_time_t nes_end_time )
+{
+	Namco_Osc& osc = live_osc;
+	Blip_Buffer* const output = osc.output;
+	if ( !output )
+		return;
+	output->set_modified();
+
+	int const active_oscs = (reg [0x7F] >> 4 & 7) + 1;
+	const uint8_t* osc_reg = &reg [live_ch * 8 + 0x40];
+	int const wave_size = 32 - (osc_reg [4] >> 2 & 7) * 4;
+	live_note_t const& n = notes [live_ch];
+	int const volume = n.on ? (osc_reg [7] & 15) : n.max;
+	int32_t freq = 0;
+	if ( live_period > 0 && wave_size > 0 )
+	{
+		int32_t const f = (983040L * active_oscs * wave_size * 2 + (live_period + 1)) / (2L * (live_period + 1));
+		if ( f >= 64 * active_oscs && f <= 0x3FFFF )
+			freq = f;
+	}
+
+	blip_resampled_time_t time = output->resampled_time( last_time ) + osc.delay;
+	blip_resampled_time_t const end_time = output->resampled_time( nes_end_time );
+	osc.delay = 0;
+	if ( !freq || !volume )
+	{
+		// silent: bring what it put in its output back to zero
+		if ( osc.last_amp )
+		{
+			synth.offset( last_time, -osc.last_amp, output );
+			osc.last_amp = 0;
+		}
+		return;
+	}
+	blip_resampled_time_t const period = output->resampled_duration( 983040 ) / freq * active_oscs;
+
+	int last_amp = osc.last_amp;
+	int wave_pos = osc.wave_pos;
+	if ( wave_pos >= wave_size ) wave_pos %= wave_size;
+	while ( time < end_time )
+	{
+		int const addr = (wave_pos + osc_reg [6]) & 0xFF;
+		int sample = reg [addr >> 1] >> (addr << 2 & 4);
+		wave_pos++;
+		sample = (sample & 15) * volume;
+		int const delta = sample - last_amp;
+		if ( delta )
+		{
+			last_amp = sample;
+			synth.offset_resampled( time, delta, output );
+		}
+		time += period;
+		if ( wave_pos >= wave_size )
+			wave_pos = 0;
+	}
+	osc.wave_pos = (short) wave_pos;
+	osc.last_amp = (short) last_amp;
+	osc.delay = time - end_time;
+}
+
+// Every field of the live oscillator, as reset() sets the song's.
+void Nes_Namco_Apu::live_clear()
+{
+	live_osc.delay = 0;
+	live_osc.output = NULL;
+	live_osc.last_amp = 0;
+	live_osc.wave_pos = 0;
+}
+
+// Silence the live oscillator: bring what it put in its output back to zero now, then let go. The
+// song's channel stays on the sink until its next note (see notes_changed).
+void Nes_Namco_Apu::live_stop()
+{
+	if ( live_osc.output && live_osc.last_amp )
+	{
+		synth.offset( last_time, -live_osc.last_amp, live_osc.output );
+		live_osc.output->set_modified();
+	}
+	live_ch = -1;
+	live_period = 0;
+	live_clear();
+}
+
+void Nes_Namco_Apu::live_output( Blip_Buffer* out )
+{
+	if ( live_ch < 0 || live_osc.output == out )
+		return;
+	if ( live_osc.output && live_osc.last_amp )
+	{
+		synth.offset( last_time, -live_osc.last_amp, live_osc.output );
+		live_osc.output->set_modified();
+	}
+	live_osc.last_amp = 0;
+	live_osc.output = out;
+}
+
+void Nes_Namco_Apu::live_set( int index, int period, Blip_Buffer* out )
+{
+	if ( !sink || (unsigned) index >= (unsigned) osc_count )
+		index = -1;
+	if ( period < 0 || period > 0xFFFF )
+		period = 0;
+
+	if ( index != live_ch )
+	{
+		if ( live_ch >= 0 )
+			live_stop();
+		if ( index < 0 )
+			return;
+
+		if ( !(sink_mask >> index & 1) )
+		{
+			// The song's channel stops sounding: bring what it put in its output back to zero,
+			// then let it run on into the sink with the same state it would have had.
+			Namco_Osc& song = oscs [index];
+			if ( song.output && song.last_amp )
+			{
+				synth.offset( last_time, -song.last_amp, song.output );
+				song.output->set_modified();
+			}
+			sink_mask |= 1u << index;
+			route_output( index );
+		}
+
+		live_ch = index;
+		live_clear();
+		live_osc.output = out;
+	}
+	live_period = period;
+	live_output( out );
+}
