@@ -1635,7 +1635,11 @@ the chip** (ADR 0161 of nt-chiptune-player, Issue #2445 addendum, decision
 - `live_set` treats an `index` outside 0-5 as -1, as the VRC6 and S5B
   `live_set` do (review of nt-chiptune-player PR #2465, SEC-L-1; the only
   caller, `Nsf_Emu::set_live_note`, already passes 0-5 or -1, so the output
-  does not change).
+  does not change). Likewise a `period` of 0 or below is silent: the inverse
+  conversion (`live_fnum_block`) returns at once instead of dividing by 0
+  (-1) or producing a negative F-number (review of nt-chiptune-player
+  PR #2465, SEC-L-2; `Nsf_Emu::set_live_note` already rejects a negative
+  period and passes 0 as silent, so the output does not change).
 - Every new field is set in the constructor and in `reset()`, so nothing of it
   is read uninitialized. `reset()` (via `start_track`) drops the live note,
   the hold and the routing.

@@ -39,7 +39,7 @@ public:
 	// The VRC7 has no oscillator beside the OPLL to play a note with, so FM channel `index`
 	// (0-5; -1 or any other value = none) is played by hand through a write seam instead (see seam()): the OPLL's
 	// own channel plays `period` (the normalized period of get_osc_state, hz = 1789772.5 /
-	// (period + 1); 0 = silent) with the song's instrument, volume and sustain, and its output
+	// (period + 1); 0 or negative = silent) with the song's instrument, volume and sustain, and its output
 	// goes to `out` (the channel's real, unmuted output). The song's F-number, block and key
 	// for that channel are held back from the OPLL while it is played; on release the song's
 	// last F-number and block go back to the OPLL and the song's channel sounds again from its

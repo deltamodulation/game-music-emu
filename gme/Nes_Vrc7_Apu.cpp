@@ -183,8 +183,12 @@ void Nes_Vrc7_Apu::live_write()
 // inverse of get_osc_state), rounded, in the lowest block whose F-number fits 9 bits. false when
 // even block 7 needs an F-number above 511 (period < 288, above about 6.2 kHz): such a note is not
 // played (ADR 0161, Issue #2445 addendum, decision 9.1 -- not clamped to the highest note).
+// false also for period <= 0: -1 would divide by 0 and a lower value gives a negative F-number
+// (the only caller of live_set, Nsf_Emu::set_live_note, already rejects a negative period).
 static bool live_fnum_block( int period, int* fnum, int* block )
 {
+	if ( period <= 0 )
+		return false;
 	for ( int b = 0; b < 8; ++b )
 	{
 		long const f = ((36L << (19 - b)) * 2 + (period + 1)) / (2L * (period + 1));
