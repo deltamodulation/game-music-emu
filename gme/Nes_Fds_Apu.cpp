@@ -1,5 +1,6 @@
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Nes_Fds_Apu.h"
 
@@ -35,6 +36,19 @@ void Nes_Fds_Apu::reset()
 	mod_fract     = fract_range;
 	mod_pos       = 0;
 	mod_write_pos = 0;
+
+	// nt-chiptune-player fork addition (Issue #2456): a restart drops the live note and puts the
+	// song's wave back on its own output. Nothing changes unless a live note was used.
+	live_ch = -1;
+	live_freq = 0;
+	if ( sunk )
+	{
+		sunk = false;
+		route_output();
+	}
+	note_on = false;
+	note_max = 0;
+	live_clear();
 
 	static byte const initial_regs [0x0B] = {
 		0x80,       // disable envelope
@@ -112,6 +126,87 @@ void Nes_Fds_Apu::set_tempo( double t )
 	}
 }
 
+// nt-chiptune-player (Issue #2456): master volume of $4089 bits 0-1 (moved out of run_until(),
+// unchanged, for the live note).
+int Nes_Fds_Apu::master_volume() const
+{
+	#define MVOL_ENTRY( percent ) (master_vol_max * percent + 50) / 100
+	static unsigned char const master_volumes [4] = {
+		MVOL_ENTRY( 100 ), MVOL_ENTRY( 67 ), MVOL_ENTRY( 50 ), MVOL_ENTRY( 40 )
+	};
+	return master_volumes [regs_ [0x4089 - io_addr] & 0x03];
+}
+
+// nt-chiptune-player (Issue #2456): the frequency modulation factor (moved out of run_until(),
+// unchanged, for the live note). wave_freq becomes freq + ((freq * factor) >> 6).
+int Nes_Fds_Apu::mod_factor( int sweep_bias, int sweep_gain )
+{
+	sweep_bias = (sweep_bias ^ 0x40) - 0x40;
+	int factor = sweep_bias * sweep_gain;
+	int extra = factor & 0x0F;
+	factor >>= 4;
+	if ( extra )
+	{
+		factor--;
+		if ( sweep_bias >= 0 )
+			factor += 3;
+	}
+	if ( factor > 193 ) factor -= 258;
+	if ( factor < -64 ) factor += 256;
+	return factor;
+}
+
+// nt-chiptune-player (Issue #2456): the wave clocking of run_until() (moved out, unchanged, so the
+// live note's wave runs the same code on its own position, fraction and level).
+void Nes_Fds_Apu::clock_wave( blip_time_t start_time, blip_time_t end_time, int freq, int volume,
+		int& pos, blip_time_t& fract, int& level, Blip_Buffer* out )
+{
+	int wave_fract = fract;
+	blip_time_t delay = (wave_fract + freq - 1) / freq;
+	blip_time_t time = start_time + delay;
+
+	if ( time <= end_time )
+	{
+		// at least one wave clock within start_time...end_time
+
+		blip_time_t const min_delay = fract_range / freq;
+		int wave_pos = pos;
+		int last_amp = level;
+
+		int const min_fract = min_delay * freq;
+
+		do
+		{
+			// clock wave
+			int amp = regs_ [wave_pos] * volume;
+			wave_pos = (wave_pos + 1) & (wave_size - 1);
+			int delta = amp - last_amp;
+			if ( delta )
+			{
+				last_amp = amp;
+				synth.offset_inline( time, delta, out );
+			}
+
+			wave_fract += fract_range - delay * freq;
+			check( unsigned (fract_range - wave_fract) < freq );
+
+			// delay until next clock
+			delay = min_delay;
+			if ( wave_fract > min_fract )
+				delay++;
+			check( delay && delay == (wave_fract + freq - 1) / freq );
+
+			time += delay;
+		}
+		while ( time <= end_time ); // TODO: using < breaks things, but <= is wrong
+
+		pos = wave_pos;
+		level = last_amp;
+	}
+	fract = wave_fract - (end_time - (time - delay)) * freq;
+	check( fract > 0 );
+}
+
 void Nes_Fds_Apu::run_until( blip_time_t final_end_time )
 {
 	int const wave_freq = (regs (0x4083) & 0x0F) * 0x100 + regs (0x4082);
@@ -120,12 +215,7 @@ void Nes_Fds_Apu::run_until( blip_time_t final_end_time )
 	{
 		output_->set_modified();
 
-		// master_volume
-		#define MVOL_ENTRY( percent ) (master_vol_max * percent + 50) / 100
-		static unsigned char const master_volumes [4] = {
-			MVOL_ENTRY( 100 ), MVOL_ENTRY( 67 ), MVOL_ENTRY( 50 ), MVOL_ENTRY( 40 )
-		};
-		int const master_volume = master_volumes [regs (0x4089) & 0x03];
+		int const master_volume = this->master_volume();
 
 		// lfo_period
 		blip_time_t lfo_period = regs (0x408A) * lfo_tempo;
@@ -184,6 +274,7 @@ void Nes_Fds_Apu::run_until( blip_time_t final_end_time )
 
 			// frequency modulation
 			int freq = wave_freq;
+			int factor = 0;
 			if ( mod_freq )
 			{
 				// time of next modulation clock
@@ -209,78 +300,190 @@ void Nes_Fds_Apu::run_until( blip_time_t final_end_time )
 				}
 
 				// apply frequency modulation
-				sweep_bias = (sweep_bias ^ 0x40) - 0x40;
-				int factor = sweep_bias * sweep_gain;
-				int extra = factor & 0x0F;
-				factor >>= 4;
-				if ( extra )
-				{
-					factor--;
-					if ( sweep_bias >= 0 )
-						factor += 3;
-				}
-				if ( factor > 193 ) factor -= 258;
-				if ( factor < -64 ) factor += 256;
+				factor = mod_factor( sweep_bias, sweep_gain );
 				freq += (freq * factor) >> 6;
-				if ( freq <= 0 )
-					continue;
 			}
+
+			// nt-chiptune-player (Issue #2456): the live note's wave, over the same span with the
+			// same envelope gain and modulation as the song's.
+			if ( live_ch >= 0 )
+				run_live( start_time, end_time, factor, master_volume );
+
+			if ( freq <= 0 )
+				continue;
 
 			// wave
-			int wave_fract = this->wave_fract;
-			blip_time_t delay = (wave_fract + freq - 1) / freq;
-			blip_time_t time = start_time + delay;
-
-			if ( time <= end_time )
-			{
-				// at least one wave clock within start_time...end_time
-
-				blip_time_t const min_delay = fract_range / freq;
-				int wave_pos = this->wave_pos;
-
-				int volume = env_gain;
-				if ( volume > vol_max )
-					volume = vol_max;
-				volume *= master_volume;
-
-				int const min_fract = min_delay * freq;
-
-				do
-				{
-					// clock wave
-					int amp = regs_ [wave_pos] * volume;
-					wave_pos = (wave_pos + 1) & (wave_size - 1);
-					int delta = amp - last_amp;
-					if ( delta )
-					{
-						last_amp = amp;
-						synth.offset_inline( time, delta, output_ );
-					}
-
-					wave_fract += fract_range - delay * freq;
-					check( unsigned (fract_range - wave_fract) < freq );
-
-					// delay until next clock
-					delay = min_delay;
-					if ( wave_fract > min_fract )
-						delay++;
-					check( delay && delay == (wave_fract + freq - 1) / freq );
-
-					time += delay;
-				}
-				while ( time <= end_time ); // TODO: using < breaks things, but <= is wrong
-
-				this->wave_pos = wave_pos;
-			}
-			this->wave_fract = wave_fract - (end_time - (time - delay)) * freq;
-			check( this->wave_fract > 0 );
+			int volume = env_gain;
+			if ( volume > vol_max )
+				volume = vol_max;
+			volume *= master_volume;
+			clock_wave( start_time, end_time, freq, volume, wave_pos, wave_fract, last_amp, output_ );
 		}
 		while ( end_time < final_end_time );
 
 		env_delay   = env_time   - final_end_time; check( env_delay >= 0 );
 		sweep_delay = sweep_time - final_end_time; check( sweep_delay >= 0 );
 	}
+	else if ( live_ch >= 0 && final_end_time > last_time )
+	{
+		// nt-chiptune-player (Issue #2456): the song's wave does not run (no frequency, halted by
+		// $4083 bit 7, or the wave RAM being written), so nothing in the chip moves; the live note
+		// plays on with the envelope gain and the modulation as they are now.
+		int factor = 0;
+		if ( !(regs (0x4087) & 0x80) && ((regs (0x4087) & 0x0F) * 0x100 + regs (0x4086)) )
+			factor = mod_factor( regs (0x4085), sweep_gain );
+		run_live( last_time, final_end_time, factor, master_volume() );
+	}
 	last_time = final_end_time;
+	notes_changed(); // nt-chiptune-player (Issue #2456)
+}
+
+// nt-chiptune-player fork addition (Issue #2456 / ADR 0161): the live note. See the header and
+// Nes_Apu.cpp (Issue #2446), whose 2A03 live note this follows.
+
+// The live note's wave from `start` to `end`: its own wave_freq with the song's modulation factor,
+// the song's wave RAM, and the song's envelope gain while the song's note sounds, else the largest
+// gain of its last note (ADR 0161, Issue #2445 addendum, decision 2, V2). Silent while the song
+// writes the wave RAM ($4089 bit 7, decision 4), and before the song has sounded the wave
+// (note_max is still 0 then).
+void Nes_Fds_Apu::run_live( blip_time_t start, blip_time_t end, int factor, int master_volume )
+{
+	if ( !live_freq || !live_out )
+		return;
+	int freq = live_freq;
+	if ( factor )
+		freq += (freq * factor) >> 6;
+	if ( freq <= 0 )
+		return;
+	int volume = 0;
+	if ( !(regs (0x4089) & 0x80) )
+	{
+		volume = note_on ? env_gain : note_max;
+		if ( volume > vol_max )
+			volume = vol_max;
+		volume *= master_volume;
+	}
+	live_out->set_modified();
+	clock_wave( start, end, freq, volume, live_pos, live_fract, live_last_amp, live_out );
+}
+
+// Note bookkeeping, run after every write and at the end of every run_until() (the keyon depends
+// on the wave's level, which moves while it runs). It never reaches the output unless a live note
+// is used. The song's wave, whose output the live note took away, comes back at its next note
+// (keyon false -> true) with the level it has now: the keyon depends on that level, so it is put
+// back on the output instead of being brought to 0.
+void Nes_Fds_Apu::notes_changed()
+{
+	bool const on = sounding();
+	if ( on )
+	{
+		if ( !note_on || env_gain > note_max )
+			note_max = env_gain;
+		if ( !note_on && sunk && live_ch < 0 )
+		{
+			sunk = false;
+			route_output();
+			if ( output_ && last_amp )
+			{
+				synth.offset( last_time, last_amp, output_ );
+				output_->set_modified();
+			}
+		}
+	}
+	note_on = on;
+}
+
+// Every field of the live wave, as reset() sets the song's.
+void Nes_Fds_Apu::live_clear()
+{
+	live_out = NULL;
+	live_pos = 0;
+	live_fract = fract_range;
+	live_last_amp = 0;
+}
+
+// Silence the live wave: bring what it put in its output back to zero now, then let go. The song's
+// wave stays on the sink until its next note (see notes_changed).
+void Nes_Fds_Apu::live_stop()
+{
+	if ( live_out && live_last_amp )
+	{
+		synth.offset( last_time, -live_last_amp, live_out );
+		live_out->set_modified();
+	}
+	live_ch = -1;
+	live_freq = 0;
+	live_clear();
+}
+
+void Nes_Fds_Apu::live_output( Blip_Buffer* out )
+{
+	if ( live_ch < 0 || live_out == out )
+		return;
+	if ( live_out && live_last_amp )
+	{
+		synth.offset( last_time, -live_last_amp, live_out );
+		live_out->set_modified();
+	}
+	live_last_amp = 0;
+	live_out = out;
+}
+
+void Nes_Fds_Apu::live_set( int index, int period, Blip_Buffer* out )
+{
+	if ( !sink || (unsigned) index >= (unsigned) osc_count )
+		index = -1;
+
+	// The normalized period back to wave_freq (the inverse of get_osc_state's
+	// N = round(65536 * 64 / wave_freq) - 1, rounded). A value outside the 12-bit register, or a
+	// period of 0 or less, is silent.
+	int wf = 0;
+	if ( period > 0 )
+	{
+		long const f = (65536L * wave_size * 2 + (period + 1)) / (2L * (period + 1));
+		if ( f >= 1 && f <= 0xFFF )
+			wf = (int) f;
+	}
+
+	if ( index != live_ch )
+	{
+		if ( live_ch >= 0 )
+			live_stop();
+		if ( index < 0 )
+			return;
+
+		if ( !sunk )
+		{
+			// The song's wave stops sounding: bring what it put in its output back to zero, then
+			// let it run on into the sink with the same state it would have had.
+			if ( output_ && last_amp )
+			{
+				synth.offset( last_time, -last_amp, output_ );
+				output_->set_modified();
+			}
+			sunk = true;
+			route_output();
+		}
+
+		live_ch = index;
+		live_clear();
+		live_out = out;
+	}
+	else if ( index < 0 )
+	{
+		return;
+	}
+
+	// A press or a new note: only the frequency changes (the position does not restart, so there
+	// is no click; ADR 0161, Issue #2445 addendum, decision 1.5).
+	live_freq = wf;
+	if ( !live_freq && live_out && live_last_amp )
+	{
+		synth.offset( last_time, -live_last_amp, live_out );
+		live_out->set_modified();
+		live_last_amp = 0;
+	}
+	live_output( out );
 }
 
 // nt-chiptune-player fork addition: read-only snapshot of the FDS oscillator's
@@ -310,7 +513,7 @@ void Nes_Fds_Apu::get_osc_state( int index, gme_nsf_channel_state_t* out ) const
 	require( (unsigned) index < osc_count );
 	memset( out, 0, sizeof *out );
 	out->chip_id = 3; // FDS
-	out->enabled = (unsigned char) (env_gain != 0 && last_amp != 0);
+	out->enabled = (unsigned char) sounding(); // nt-chiptune-player (Issue #2456): shared with notes_changed
 	out->channel_vol = (unsigned char) (std::min)( env_gain, 15 );
 	int const wave_freq = (regs_ [0x4083 - io_addr] & 0x0F) * 0x100 + regs_ [0x4082 - io_addr];
 	out->period = 0;

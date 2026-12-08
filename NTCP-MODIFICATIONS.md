@@ -1662,6 +1662,94 @@ above).
 Files touched: `gme/Nes_Vrc7_Apu.h`, `gme/Nes_Vrc7_Apu.cpp`, `gme/Nsf_Emu.h`,
 `gme/Nsf_Emu.cpp`, `gme/gme.h`, `NTCP-MODIFICATIONS.md`.
 
+### 2026-12-08 -- NSF: play the FDS wave by hand (the "live note" of the play mode) (nt-chiptune-player#2456)
+
+Extends the entries above (`gme_nsf_set_live_note`, nt-chiptune-player#2446,
+#2453, #2454 and #2455) to the FDS wave (in the voice order of `set_voice` /
+`gme_nsf_channel_state`: after the 2A03's, the VRC6's, the N163's and the
+S5B's). No new C API function, no change to `gme.exports` or to any public
+structure; `period` for the FDS voice is in the unit
+`gme_nsf_channel_state_t.period` already has there, the normalized period of
+`get_osc_state` (1789773 / (period + 1) Hz; 0 to 0xFFFF, the range the entry
+point already checked). The live wave's wave_freq is the inverse,
+round(65536 * 64 / (period + 1)); a value that does not fit the 12-bit
+register (period below 1024) and a period of 0 or below are silent (not
+clamped, and no division by zero).
+**Not calling the entry point, or calling it with `index` = -1 from the start,
+leaves the output bit-identical to upstream** (checked the same way as the
+entries above: the nt-chiptune-player output-version digests for NSF and VGM,
+the `Golden` table, and the real-data NSF files -- including the FDS ones --
+and NES-APU VGM files before and after this patch, all unchanged). The VGM
+path (`gme_apu_*`, Ntcp_Apu_Api.cpp) creates its own `Nes_Fds_Apu` but never
+hands it a discard buffer, so the entry point cannot select anything there.
+
+As for the 2A03, the VRC6 and the S5B, the FDS gets **an oscillator beside the
+chip** (ADR 0161 of nt-chiptune-player, Issue #2445 addendum, decision 1.1):
+a second wave.
+
+- The wave clocking of `Nes_Fds_Apu::run_until` moved unchanged into
+  `clock_wave( start, end, freq, volume, int& pos, blip_time_t& fract,
+  int& level, Blip_Buffer* out )`, the modulation factor into the static
+  `mod_factor( sweep_bias, sweep_gain )` and the master volume table into
+  `master_volume()` (same arithmetic, same order of `synth` calls), so that
+  the live wave runs the same code. The song's wave calls them with its own
+  `wave_pos`, `wave_fract` and `last_amp`.
+- The live wave has its own position, fraction and level (`live_pos`,
+  `live_fract`, `live_last_amp`) and its own wave_freq (`live_freq`). It
+  **reads** the song's wave RAM, envelope gain, modulator and master volume as
+  they are now and never writes them, so every song write still goes to the
+  song's FDS and the song's wave, envelope and modulator run exactly as if no
+  live note were used.
+- While the song's wave runs, the live wave runs over the same spans of
+  `run_until`'s loop with the same modulation factor (the modulator applies to
+  the live note: wave_freq + ((wave_freq * factor) >> 6)). While the song's
+  wave does not run (no frequency, `$4083` bit 7 halt, or `$4089` bit 7 wave
+  write: upstream advances nothing then), the live wave plays on with the
+  factor as it is now. It is silent while the song writes the wave RAM
+  (`$4089` bit 7).
+- Volume (decision V2 of nt-chiptune-player ADR 0161): the song's envelope
+  gain while the song's note sounds, and the largest gain of its last note
+  while it rests (`note_max`). Before the song has sounded the wave it stays
+  silent. A new note changes only the frequency, not the position (no click).
+- The song's wave is **not** disconnected: while selected, its output goes to
+  the discard buffer (`Nsf_Emu::mute_sink_`, `sink`) instead of the real
+  buffer (`sunk`, `route_output`; `osc_output` records the buffer the host
+  gave in `out_`); at the moment it is selected, the level it left in the real
+  buffer (`last_amp`) is brought back to zero there. The live wave writes to
+  the voice's real (unmuted) output buffer, ignoring the mute mask.
+- When the live note moves away (or `index` = -1) the live wave's level is
+  brought back to zero in its buffer and the song's wave stays on the discard
+  buffer until its next note: a keyon false -> true (`sounding`, now also used
+  by `get_osc_state` for its `enabled`, same expression as before: envelope
+  gain and the wave's level both non-zero). As this keyon depends on the
+  wave's level, the song's wave returns with that level, added back to the
+  real buffer, instead of being brought to zero.
+- Bookkeeping (`note_on`, `note_max`) is updated after every register write
+  and at the end of every `run_until` (the keyon depends on the level, which
+  moves while the wave runs); it never reaches the output on its own.
+- `live_set` treats an `index` other than 0 as -1, as the VRC6, S5B and VRC7
+  `live_set` do. Every new field is set in the constructor, in `reset()` and
+  whenever `live_set` takes the wave (`live_clear`), so nothing of it is read
+  uninitialized. `reset()` (via `start_track`) drops the live note and the
+  routing.
+- `Nsf_Emu`: `fds_osc_of` (the FDS wave of a voice, same order as
+  `set_voice`), `set_live_note` hands the FDS voice to `fds->live_set` (and
+  lets go of it when another voice or -1 is selected), `set_voice` keeps the
+  FDS live wave on the unmuted buffer when the mute mask changes, `load_`
+  hands `mute_sink_` to `fds`.
+
+Classification (ADR 0023): the same as the entries above -- no new
+classification; the three conditions for behavior-changing patches apply:
+(i) the output of every call path that does not use the entry point is
+unchanged (see above), (ii) the submodule-bump tripwire table in
+`core/src/hes/hes_engine.h` lists it (L-45), (iii) this entry plus the dated
+LGPL-2.1 section 2(b) notice at the top of each modified file (`Nsf_Emu.h`,
+`Nsf_Emu.cpp` and `gme.h` already carry the 2026-12-08 notice of the entries
+above).
+
+Files touched: `gme/Nes_Fds_Apu.h`, `gme/Nes_Fds_Apu.cpp`, `gme/Nsf_Emu.h`,
+`gme/Nsf_Emu.cpp`, `gme/gme.h`, `NTCP-MODIFICATIONS.md`.
+
 ## Known upstream bugs (not modified)
 
 Bugs found in upstream code during nt-chiptune-player development that this fork

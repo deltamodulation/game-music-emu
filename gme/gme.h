@@ -334,11 +334,13 @@ gme_nsf_channel_state_t.period for that voice (0 = silent): for the 2A03 / MMC5 
 value + 1 (1789773 / (16 * period) Hz for a square, 1789773 / (14 * period) Hz for the saw); for
 the S5B the 12-bit tone period (1789773 / (32 * period) Hz; 1 to 3 are silent, as for the song); for
 the VRC7 the normalized period of gme_nsf_channel_state (1789772.5 / (period + 1) Hz; below 288,
-above about 6.2 kHz, the F-number and block cannot express it and the voice is silent). The
+above about 6.2 kHz, the F-number and block cannot express it and the voice is silent); for the
+FDS the normalized period of gme_nsf_channel_state (1789773 / (period + 1) Hz; the wave_freq it
+stands for, round(65536 * 64 / (period + 1)), is silent above 0xFFF, i.e. below period 1024). The
 largest value accepted is that of the voice's chip: 0x7FF for the 2A03 and MMC5, 0x1000 for
 VRC6, 0xFFF for S5B, 0xFFFF for VRC7, FDS and N163.
 Only the 2A03's squares and triangle, the MMC5's squares, the VRC6's squares and saw, the S5B's
-tones and the VRC7's FM channels are replaced so far; a call for another voice is handled like index -1 (nothing is replaced). A
+tones, the VRC7's FM channels and the FDS wave are replaced so far; a call for another voice is handled like index -1 (nothing is replaced). A
 square plays the song voice's own control register (duty, volume or envelope) while the song
 voice sounds, and the one of its last note while it rests (with that note's largest volume, or
 its envelope started again on every call); it is silent until the song has sounded the voice
@@ -352,7 +354,11 @@ instrument, volume and sustain (as they are now, also before the song has sounde
 while the song's F-number, block and key for it are held back; every new note keys off and on
 again (the envelope starts from its head), the same note again changes nothing. On release the
 song's last F-number and block go back and the song's channel sounds again from its next key
-0 -> 1 (not from the middle of a note). Except for the VRC7, the song voice keeps running exactly
+0 -> 1 (not from the middle of a note). The FDS wave plays a second wave beside the song's, at its
+own position, reading the song's wave RAM, envelope gain (as a square reads its volume) and
+modulator as they are now, without writing them; it is silent while the song writes the wave
+RAM ($4089 bit 7), and plays on (with the modulation held) while the song's wave is halted
+($4083 bit 7). Except for the VRC7, the song voice keeps running exactly
 as if it were audible. The replacement is not affected by gme_mute_voices: it ignores the mute
 mask, which stays in force for the song voice. Without a call, or with index -1 from the start, output is bit-identical to
 upstream. Returns an error string if `me` is not an NSF emulator or an argument is out of range

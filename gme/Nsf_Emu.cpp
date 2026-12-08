@@ -471,6 +471,8 @@ blargg_err_t Nsf_Emu::load_( Data_Reader& in )
 		vrc6->live_sink( &mute_sink_ ); // Issue #2453
 	if ( fme7 )
 		fme7->live_sink( &mute_sink_ ); // Issue #2454
+	if ( fds )
+		fds->live_sink( &mute_sink_ ); // Issue #2456
 	#endif
 	return 0;
 }
@@ -517,6 +519,8 @@ void Nsf_Emu::set_voice( int i, Blip_Buffer* buf, Blip_Buffer*, Blip_Buffer* )
 			vrc6->live_output( center ); // Issue #2453: a VRC6 voice
 		else if ( fme7 && fme7->live_channel() >= 0 )
 			fme7->live_output( center ); // Issue #2454: an S5B voice
+		else if ( fds && fds->live_channel() >= 0 )
+			fds->live_output( center ); // Issue #2456: the FDS voice
 		else if ( vrc7 )
 			vrc7->live_output( center ); // Issue #2455: a VRC7 voice
 		#endif
@@ -889,12 +893,12 @@ extern "C" BLARGG_EXPORT gme_err_t gme_nsf_channel_state( Music_Emu const* me, i
 // nt-chiptune-player fork addition (Issue #2446 / ADR 0161): the APU that plays voice `index` by
 // hand, and its oscillator there. Same dispatch order as set_voice() and channel_state(). Only
 // the Nes_Apu-based voices are returned: the 2A03's squares and triangle and the MMC5's squares
-// (ADR 0161, Issue #2445 addendum). Every other voice gets 0: the VRC6 voices (Issue #2453) and
-// the S5B tones (Issue #2454) have a live oscillator too, but in Nes_Vrc6_Apu / Nes_Fme7_Apu, and
-// the VRC7 channels (Issue #2455) are played through a write seam in Nes_Vrc7_Apu instead of an
-// oscillator, so set_live_note() routes them through vrc6_osc_of() / fme7_osc_of() /
-// vrc7_osc_of() instead; the remaining chips
-// have none yet (added chip by chip).
+// (ADR 0161, Issue #2445 addendum). Every other voice gets 0: the VRC6 voices (Issue #2453), the
+// S5B tones (Issue #2454) and the FDS wave (Issue #2456) have a live oscillator too, but in
+// Nes_Vrc6_Apu / Nes_Fme7_Apu / Nes_Fds_Apu, and the VRC7 channels (Issue #2455) are played
+// through a write seam in Nes_Vrc7_Apu instead of an oscillator, so set_live_note() routes them
+// through vrc6_osc_of() / fme7_osc_of() / fds_osc_of() / vrc7_osc_of() instead; the remaining
+// chips have none yet (added chip by chip).
 Nes_Apu* Nsf_Emu::live_target( int i, int* local )
 {
 	*local = i;
@@ -967,6 +971,25 @@ int Nsf_Emu::fme7_osc_of( int i ) const
 	return -1;
 }
 
+// nt-chiptune-player fork addition (Issue #2456 / ADR 0161): the FDS wave of voice `index` (0), or
+// -1. Same dispatch order as set_voice(): the FDS voice comes after the 2A03's, the VRC6's, the
+// N163's and the S5B's.
+int Nsf_Emu::fds_osc_of( int i ) const
+{
+	#if !NSF_EMU_APU_ONLY
+	i -= Nes_Apu::osc_count;
+	if ( vrc6 )
+		i -= Nes_Vrc6_Apu::osc_count;
+	if ( namco )
+		i -= Nes_Namco_Apu::osc_count;
+	if ( fme7 )
+		i -= Nes_Fme7_Apu::osc_count;
+	if ( fds && (unsigned) i < (unsigned) Nes_Fds_Apu::osc_count )
+		return i;
+	#endif
+	return -1;
+}
+
 // nt-chiptune-player fork addition (Issue #2455 / ADR 0161): the VRC7 FM channel of voice `index`
 // (0-5), or -1. Same dispatch order as set_voice(): the VRC7 voices come last.
 int Nsf_Emu::vrc7_osc_of( int i ) const
@@ -1018,7 +1041,8 @@ blargg_err_t Nsf_Emu::set_live_note( int index, int period )
 	Nes_Apu* const target = (index >= 0) ? live_target( index, &local ) : 0;
 	int const v6 = (index >= 0 && !target) ? vrc6_osc_of( index ) : -1; // Issue #2453
 	int const s5 = (index >= 0 && !target && v6 < 0) ? fme7_osc_of( index ) : -1; // Issue #2454
-	int const v7 = (index >= 0 && !target && v6 < 0 && s5 < 0) ? vrc7_osc_of( index ) : -1; // Issue #2455
+	int const fd = (index >= 0 && !target && v6 < 0 && s5 < 0) ? fds_osc_of( index ) : -1; // Issue #2456
+	int const v7 = (index >= 0 && !target && v6 < 0 && s5 < 0 && fd < 0) ? vrc7_osc_of( index ) : -1; // Issue #2455
 	if ( live_apu_ && live_apu_ != target )
 		live_apu_->live_set( -1, 0, 0 );
 	#if !NSF_EMU_APU_ONLY
@@ -1026,11 +1050,13 @@ blargg_err_t Nsf_Emu::set_live_note( int index, int period )
 		vrc6->live_set( -1, 0, 0 );
 	if ( fme7 && s5 < 0 && fme7->live_channel() >= 0 )
 		fme7->live_set( -1, 0, 0 ); // Issue #2454
+	if ( fds && fd < 0 && fds->live_channel() >= 0 )
+		fds->live_set( -1, 0, 0 ); // Issue #2456
 	if ( vrc7 && v7 < 0 && vrc7->live_channel() >= 0 )
 		vrc7->live_set( -1, 0, 0 ); // Issue #2455
 	#endif
 	live_apu_   = target;
-	live_voice_ = (target || v6 >= 0 || s5 >= 0 || v7 >= 0) ? index : -1;
+	live_voice_ = (target || v6 >= 0 || s5 >= 0 || fd >= 0 || v7 >= 0) ? index : -1;
 	if ( live_voice_ < 0 )
 		return 0; // no live note (-1, or a row without a live oscillator: nothing is replaced)
 
@@ -1045,6 +1071,8 @@ blargg_err_t Nsf_Emu::set_live_note( int index, int period )
 		vrc6->live_set( v6, period, center );
 	else if ( s5 >= 0 )
 		fme7->live_set( s5, period, center ); // Issue #2454
+	else if ( fd >= 0 )
+		fds->live_set( fd, period, center ); // Issue #2456
 	else
 		vrc7->live_set( v7, period, center ); // Issue #2455
 	#endif

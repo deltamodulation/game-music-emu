@@ -2,6 +2,7 @@
 
 // NES FDS sound chip emulator
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #ifndef NES_FDS_APU_H
 #define NES_FDS_APU_H
@@ -37,6 +38,19 @@ public:
 	// oscillator's current raw state, for visualization (see
 	// gme_nsf_channel_state in gme.h).
 	void get_osc_state( int index, struct gme_nsf_channel_state_t* out ) const;
+
+	// nt-chiptune-player fork addition (Issue #2456 / ADR 0161): live note for the play mode,
+	// the FDS counterpart of Nes_Apu::live_set. The wave (index 0; -1 = none) is played by hand:
+	// the song's wave keeps running exactly as before but into `sink` (a buffer nothing reads)
+	// instead of its output, and a second wave plays `period` (the normalized period N of
+	// get_osc_state, hz = clock/(N+1); 0 = silent) into `out` (the real, unmuted output). The
+	// second wave has its own position, but only reads the song's wave RAM, envelope gain,
+	// modulator and master volume; it never writes them. See NTCP-MODIFICATIONS.md.
+	void live_sink( Blip_Buffer* b ) { sink = b; }
+	int  live_channel() const { return live_ch; }
+	// Call between frames (the oscillator's time is 0 then).
+	void live_set( int index, int period, Blip_Buffer* out );
+	void live_output( Blip_Buffer* out );
 private:
 	static const unsigned int wave_size       = 0x40;
 	static const unsigned int master_vol_max  =   10;
@@ -70,6 +84,31 @@ private:
 	Blip_Buffer* output_;
 	Blip_Synth<blip_med_quality,1> synth;
 
+	// nt-chiptune-player fork addition (Issue #2456): live note state (see live_set).
+	Blip_Buffer* out_;      // the output osc_output() gave; output_ is `sink` instead while sunk
+	Blip_Buffer* sink;
+	bool sunk;              // the song's wave goes to `sink`: while played by hand, and after
+	                        // that until its next note (see notes_changed)
+	int live_ch;            // 0 = played by hand, -1 = none
+	int live_freq;          // its wave_freq (12 bits), 0 = silent
+	Blip_Buffer* live_out;
+	int live_pos;
+	blip_time_t live_fract;
+	int live_last_amp;
+	bool note_on;           // the song's keyon (get_osc_state's `enabled`) at the last check
+	int note_max;           // the largest env_gain of the song's current or last note
+
+	bool sounding() const { return env_gain != 0 && last_amp != 0; }
+	void route_output() { output_ = (out_ && sunk) ? sink : out_; }
+	void notes_changed();
+	void live_stop();
+	void live_clear();
+	void run_live( blip_time_t start, blip_time_t end, int factor, int master_volume );
+	void clock_wave( blip_time_t start, blip_time_t end, int freq, int volume,
+			int& pos, blip_time_t& fract, int& level, Blip_Buffer* out );
+	static int mod_factor( int sweep_bias, int sweep_gain );
+	int master_volume() const;
+
 	// allow access to registers by absolute address (i.e. 0x4080)
 	unsigned char& regs( unsigned addr ) { return regs_ [addr - io_addr]; }
 
@@ -87,7 +126,8 @@ inline void Nes_Fds_Apu::osc_output( int i, Blip_Buffer* buf )
 	(void) i;
 #endif
 	assert( (unsigned) i < osc_count );
-	output_ = buf;
+	out_ = buf; // nt-chiptune-player (Issue #2456): output_ is `sink` while sunk
+	route_output();
 }
 
 inline void Nes_Fds_Apu::end_frame( blip_time_t end_time )
@@ -102,6 +142,7 @@ inline void Nes_Fds_Apu::write( blip_time_t time, unsigned addr, int data )
 {
 	run_until( time );
 	write_( addr, data );
+	notes_changed(); // nt-chiptune-player (Issue #2456)
 }
 
 inline int Nes_Fds_Apu::read( blip_time_t time, unsigned addr )
@@ -131,6 +172,13 @@ inline int Nes_Fds_Apu::read( blip_time_t time, unsigned addr )
 inline Nes_Fds_Apu::Nes_Fds_Apu()
 {
 	lfo_tempo = lfo_base_tempo;
+	// nt-chiptune-player fork addition (Issue #2456): no live note; set before osc_output(),
+	// which routes through `sunk`. reset() below sets the rest.
+	sink = NULL;
+	sunk = false;
+	live_ch = -1;
+	live_freq = 0;
+	live_out = NULL;
 	osc_output( 0, NULL );
 	volume( 1.0 );
 	reset();
