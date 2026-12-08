@@ -881,9 +881,11 @@ extern "C" BLARGG_EXPORT gme_err_t gme_nsf_channel_state( Music_Emu const* me, i
 }
 
 // nt-chiptune-player fork addition (Issue #2446 / ADR 0161): the APU that plays voice `index` by
-// hand, and its oscillator there; 0 for a voice with no live oscillator (yet). Same dispatch
-// order as set_voice() and channel_state(). Only the 2A03's squares and triangle and the MMC5's
-// squares have one (ADR 0161, Issue #2445 addendum; the other chips are added chip by chip).
+// hand, and its oscillator there. Same dispatch order as set_voice() and channel_state(). Only
+// the Nes_Apu-based voices are returned: the 2A03's squares and triangle and the MMC5's squares
+// (ADR 0161, Issue #2445 addendum). Every other voice gets 0: the VRC6 voices have a live
+// oscillator too (Issue #2453), but in Nes_Vrc6_Apu, so set_live_note() routes them through
+// vrc6_osc_of() instead; the remaining chips have none yet (added chip by chip).
 Nes_Apu* Nsf_Emu::live_target( int i, int* local )
 {
 	*local = i;
