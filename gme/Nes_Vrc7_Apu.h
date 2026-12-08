@@ -37,7 +37,7 @@ public:
 
 	// nt-chiptune-player fork addition (Issue #2455 / ADR 0161): live note for the play mode.
 	// The VRC7 has no oscillator beside the OPLL to play a note with, so FM channel `index`
-	// (0-5; -1 = none) is played by hand through a write seam instead (see seam()): the OPLL's
+	// (0-5; -1 or any other value = none) is played by hand through a write seam instead (see seam()): the OPLL's
 	// own channel plays `period` (the normalized period of get_osc_state, hz = 1789772.5 /
 	// (period + 1); 0 = silent) with the song's instrument, volume and sustain, and its output
 	// goes to `out` (the channel's real, unmuted output). The song's F-number, block and key

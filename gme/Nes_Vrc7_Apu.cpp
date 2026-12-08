@@ -204,6 +204,11 @@ static bool live_fnum_block( int period, int* fnum, int* block )
 // needed). The same note again changes nothing (no restart while held, as with MDX).
 void Nes_Vrc7_Apu::live_set( int index, int period, Blip_Buffer* out )
 {
+	// an index outside the channels counts as -1 (same as Nes_Vrc6_Apu / Nes_Fme7_Apu::live_set;
+	// the only caller, Nsf_Emu::set_live_note, already passes 0-5 or -1)
+	if ( (unsigned) index >= (unsigned) osc_count )
+		index = -1;
+
 	if ( live_ch >= 0 && index != live_ch )
 	{
 		// release: the song's last F-number and block go back to the OPLL with the key off

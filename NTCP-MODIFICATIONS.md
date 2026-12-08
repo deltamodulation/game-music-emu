@@ -1632,6 +1632,10 @@ the chip** (ADR 0161 of nt-chiptune-player, Issue #2445 addendum, decision
   (mono path or one per channel) and starts again from 0, so no DC is left on
   any buffer. Without a mute mask the live buffer is the one every channel
   already uses, so nothing is rerouted and the mono path stays as upstream.
+- `live_set` treats an `index` outside 0-5 as -1, as the VRC6 and S5B
+  `live_set` do (review of nt-chiptune-player PR #2465, SEC-L-1; the only
+  caller, `Nsf_Emu::set_live_note`, already passes 0-5 or -1, so the output
+  does not change).
 - Every new field is set in the constructor and in `reset()`, so nothing of it
   is read uninitialized. `reset()` (via `start_track`) drops the live note,
   the hold and the routing.
