@@ -1,5 +1,5 @@
 // Nes_Snd_Emu 0.1.8. http://www.slack.net/~ant/
-// Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-09 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Nes_Namco_Apu.h"
 
@@ -117,7 +117,8 @@ void Nes_Namco_Apu::run_until( blip_time_t nes_end_time )
 			do
 			{
 				// read wave sample
-				int addr = wave_pos + osc_reg [6];
+				// 波形 RAM は 256 ニブル。位置は 8 ビットで回り込む (nt-chiptune-player#2452)
+				int addr = (wave_pos + osc_reg [6]) & 0xFF;
 				int sample = reg [addr >> 1] >> (addr << 2 & 4);
 				wave_pos++;
 				sample = (sample & 15) * volume;
