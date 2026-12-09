@@ -1836,6 +1836,28 @@ above).
 
 Files touched: `gme/Nes_Namco_Apu.h`, `gme/Nes_Namco_Apu.cpp`, `gme/Nsf_Emu.h`,
 `gme/Nsf_Emu.cpp`, `gme/gme.h`, `NTCP-MODIFICATIONS.md`.
+### 2026-12-09 -- N163: wrap the wave read position at 256 nibbles (nt-chiptune-player#2452)
+
+`Nes_Namco_Apu::run_until()` read a wave sample at nibble address
+`addr = wave_pos + osc_reg [6]` through `reg [addr >> 1]`. `osc_reg [6]` (the
+wave base address, 0-255 nibbles) plus `wave_pos` (0 to 31) reaches 286, but
+`reg` has 0x80 bytes = 256 nibbles, so up to `reg [143]` was read: 16 bytes
+past the array, i.e. whatever member follows `reg` in the object (undefined
+behaviour; not caught by AddressSanitizer because it stays inside the object).
+
+The nibble address is now masked, `addr = (wave_pos + osc_reg [6]) & 0xFF`, so
+the position wraps from the end of the wave RAM to its start. The hardware
+reference is the nesdev wiki "Namco 163 audio" page: the wave address register
+`$7E` is 8 bits and its update pseudo-code (marked "speculative" there) is
+`((phase >> 16) + offset) & $FF`. The selection of the high/low nibble is
+unchanged.
+
+Classification (ADR 0023): memory-safety fix (out-of-bounds read). Output
+changes only for a song whose wave base + length exceeds 256 nibbles; every
+other song is bit-exact before and after (checked against real data by the
+nt-chiptune-player side, see the PR for #2452).
+
+Files touched: `gme/Nes_Namco_Apu.cpp`, `NTCP-MODIFICATIONS.md`.
 
 ## Known upstream bugs (not modified)
 
