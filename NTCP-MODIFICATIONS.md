@@ -1859,6 +1859,19 @@ nt-chiptune-player side, see the PR for #2452).
 
 Files touched: `gme/Nes_Namco_Apu.cpp`, `NTCP-MODIFICATIONS.md`.
 
+### 2026-12-09 (follow-up): restore the 2026-09-12 line of the license notice in `Nes_Namco_Apu.cpp` (nt-chiptune-player#2452, PR #2497 review M-1)
+
+The first commit of the entry above (`41f0ec7`) replaced the line
+`// Modified 2026-09-12 by nt-chiptune-player project` at the top of
+`gme/Nes_Namco_Apu.cpp` with the 2026-12-09 one, so the notice of the earlier
+modifications of that file (2026-09-12) was gone. The follow-up commit
+(`074d338`) puts the 2026-09-12 line back and keeps the 2026-12-09 line: the
+notice is one dated line per modification, as in the other modified files
+(LGPL-2.1 section 2(b)). The code is unchanged; the only change is that one
+comment line.
+
+Files touched: `gme/Nes_Namco_Apu.cpp`, `NTCP-MODIFICATIONS.md`.
+
 ## Known upstream bugs (not modified)
 
 Bugs found in upstream code during nt-chiptune-player development that this fork
