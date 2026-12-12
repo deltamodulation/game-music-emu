@@ -1,5 +1,5 @@
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
-// Modified 2026-08-17, 2026-08-19, 2026-12-04, 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-08-17, 2026-08-19, 2026-12-04, 2026-12-12, 2026-12-13 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Hes_Apu.h"
 
@@ -47,6 +47,7 @@ Hes_Apu::Hes_Apu()
 	sink_mask = 0;
 	sink = 0;
 	long_rest = false;
+	live_v6 = false;
 
 	reset();
 }
@@ -76,6 +77,7 @@ void Hes_Apu::reset()
 	live_ch = -1;
 	live_period = 0;
 	long_rest = false; // Issue #2519
+	live_v6 = false;   // Issue #2529
 	memset( &live_osc, 0, offsetof (Hes_Osc,outputs) );
 	live_osc.outputs [0] = 0;
 	live_osc.outputs [1] = 0;
@@ -295,6 +297,8 @@ void Hes_Apu::route_outputs( Hes_Osc& osc )
 // nt-chiptune-player (Issue #2519): also the bookkeeping of the live note's rests -- the largest
 // volume since the reset, whether the note had DDA mode on, and the last non-zero pan / global
 // balance. Recorded on every recomputation, whether the voice sounds or not.
+// nt-chiptune-player (Issue #2529): the largest volume since the reset counts only a voice that
+// sounds in wave mode at that moment (neither DDA, control bit 6, nor noise, noise bit 7).
 void Hes_Apu::note_changed( Hes_Osc& osc )
 {
 	bool on = (osc.control & 0x80) && (osc.volume [0] | osc.volume [1]);
@@ -307,8 +311,8 @@ void Hes_Apu::note_changed( Hes_Osc& osc )
 		}
 		if ( (osc.control & 0x1F) > osc.note_max )
 			osc.note_max = (unsigned char) (osc.control & 0x1F);
-		if ( osc.note_max > osc.song_max )
-			osc.song_max = osc.note_max;
+		if ( !(osc.control & 0x40) && !(osc.noise & 0x80) && (osc.control & 0x1F) > osc.song_max )
+			osc.song_max = (unsigned char) (osc.control & 0x1F);
 		if ( osc.control & 0x40 )
 			osc.note_dda = 1;
 	}
@@ -409,7 +413,13 @@ void Hes_Apu::write_data_( blip_time_t time, int addr, int data )
 
 		case 0x807:
 			if ( &osc >= &oscs [4] )
+			{
 				osc.noise = data;
+				// nt-chiptune-player fork addition (Issue #2529): record the switch between noise
+				// and wave mode for the live note (song_max). The keyon does not change here, so
+				// this only records (the output routing of note_changed is not reached).
+				note_changed( osc );
+			}
 			break;
 
 		case 0x809:
@@ -485,13 +495,15 @@ void Hes_Apu::live_output( Blip_Buffer* c, Blip_Buffer* l, Blip_Buffer* r )
 // to zero on its next run -- while no key is down, or while the song voice is in DDA or noise
 // mode (its wave memory is not what the song plays then), or rests after a note that had DDA
 // mode on (Issue #2519, D1: same reason). Volume: the song's own while the voice sounds; during
-// a rest the largest volume of the last note (ADR 0161 decision 2), or, once every voice has
-// rested for 3 seconds (long_rest), the largest volume the voice has played since the reset
-// (Issue #2519, V6). The pan and the global balance are the song voice's, computed with the
-// balance as it was when the song voice's own gain was last computed (upstream refreshes only
-// voice 0 on a $801 write, so the other voices keep an older balance; the live note follows the
-// voice it replaces) -- except that a pan or global balance of 0 (both sides 0: the song silences
-// the voice) is replaced by the last non-zero one, also while the voice sounds (Issue #2519, P3).
+// a rest the largest volume of the last note (ADR 0161 decision 2), or, for a key pressed once
+// every voice had rested for 3 seconds (live_v6, decided at the press and kept until the key is
+// released: Issue #2529), the largest wave-mode volume the voice has played since the reset
+// (Issue #2519, V6; the last note's if the voice has played no wave-mode note yet). The pan
+// and the global balance are the song voice's, computed with the balance as it was when the song
+// voice's own gain was last computed (upstream refreshes only voice 0 on a $801 write, so the
+// other voices keep an older balance; the live note follows the voice it replaces) -- except
+// that a pan or global balance of 0 (both sides 0: the song silences the voice) is replaced by
+// the last non-zero one, also while the voice sounds (Issue #2519, P3).
 void Hes_Apu::live_refresh()
 {
 	Hes_Osc const& song = oscs [live_ch];
@@ -505,7 +517,7 @@ void Hes_Apu::live_refresh()
 	int left = 0, right = 0;
 	if ( live_period && !(song.control & 0x40) && !(song.noise & 0x80) && (song.note_on || !song.note_dda) )
 	{
-		int const vol = song.note_on ? (song.control & 0x1F) : (long_rest ? song.song_max : song.note_max);
+		int const vol = song.note_on ? (song.control & 0x1F) : ((live_v6 && song.song_max) ? song.song_max : song.note_max);
 		int const pan = song.balance  ? song.balance  : song.pan_keep;
 		int const bal = song.bal_snap ? song.bal_snap : song.snap_keep;
 		osc_gains( vol, pan, bal, &left, &right );
@@ -549,22 +561,14 @@ void Hes_Apu::live_refresh()
 	live.outputs [1] = out1;
 }
 
-// nt-chiptune-player fork addition (Issue #2519): see Hes_Apu.h.
+// nt-chiptune-player fork addition (Issue #2519): see Hes_Apu.h. Issue #2529: a voice in DDA
+// mode now (its keyon can stay true with no audible output) does not count as sounding.
 bool Hes_Apu::all_resting() const
 {
 	for ( int i = 0; i < osc_count; i++ )
-		if ( oscs [i].note_on )
+		if ( oscs [i].note_on && !(oscs [i].control & 0x40) )
 			return false;
 	return true;
-}
-
-void Hes_Apu::live_long_rest( bool on )
-{
-	if ( long_rest == on )
-		return;
-	long_rest = on;
-	if ( live_ch >= 0 )
-		live_refresh();
 }
 
 // Silence the live oscillator: it ramps what it put in the real buffers back to zero at time 0 of
@@ -583,6 +587,12 @@ void Hes_Apu::live_set( int index, int period, Blip_Buffer* c, Blip_Buffer* l, B
 {
 	if ( !sink )
 		index = -1;
+
+	// nt-chiptune-player fork addition (Issue #2529): a key press -- every call with a period, also
+	// the same period again (the host may pass only the latest of a release and a press) -- decides
+	// the rest volume of the live note until the next one (see live_refresh()).
+	if ( index >= 0 && period )
+		live_v6 = long_rest;
 
 	if ( index == live_ch )
 	{

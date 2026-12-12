@@ -1,7 +1,7 @@
 // Turbo Grafx 16 (PC Engine) PSG sound chip emulator
 
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
-// Modified 2026-08-17, 2026-08-19, 2026-12-04, 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-08-17, 2026-08-19, 2026-12-04, 2026-12-12, 2026-12-13 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef HES_APU_H
 #define HES_APU_H
 
@@ -83,11 +83,13 @@ public:
 	void live_set( int index, int period, Blip_Buffer* c, Blip_Buffer* l, Blip_Buffer* r );
 	void live_output( Blip_Buffer* c, Blip_Buffer* l, Blip_Buffer* r );
 	// nt-chiptune-player fork addition (Issue #2519 / ADR 0161): true when no voice sounds (the
-	// visualization's keyon of all six is false), and the switch Hes_Emu sets once every voice has
-	// rested for 3 seconds: a rest of the live note then takes the largest volume the voice has
-	// played since the reset instead of the largest of its last note. Call between frames.
+	// visualization's keyon of all six is false; Issue #2529: a voice in DDA mode does not count),
+	// and the switch Hes_Emu sets once every voice has rested for 3 seconds. A key press made
+	// while it is on (Issue #2529: decided at the press, kept until the key is released) makes a
+	// rest of the live note take the largest wave-mode volume the voice has played since the reset
+	// instead of the largest of its last note. Call between frames.
 	bool all_resting() const;
-	void live_long_rest( bool );
+	void live_long_rest( bool on ) { long_rest = on; }
 
 public:
 	Hes_Apu();
@@ -108,6 +110,7 @@ private:
 	                      // waiting for their next note after the live note moved away
 	Blip_Buffer* sink;
 	bool long_rest;       // Issue #2519: see live_long_rest()
+	bool live_v6;         // Issue #2529: long_rest at the last key press (live_set with a period)
 
 	void write_data_( blip_time_t, int addr, int data );
 	void route_outputs( Hes_Osc& );

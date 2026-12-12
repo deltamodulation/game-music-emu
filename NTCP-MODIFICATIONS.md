@@ -2075,6 +2075,65 @@ now states only the condition of the check. The code is unchanged.
 
 Files touched: `NTCP-MODIFICATIONS.md`.
 
+### 2026-12-13 -- HES / NSF: decide the rest volume of the live note at the key press; HES counts only wave-mode notes in the largest volume and leaves DDA-mode voices out of "every voice rests" (nt-chiptune-player#2529)
+
+Behavior-changing patch to the live note's rest volume of the entry above
+(nt-chiptune-player#2519). No new C API. **Not calling
+`gme_hes_set_live_note` / `gme_nsf_set_live_note`, or calling them with
+`index` = -1, leaves the output bit-identical to the previous pin**
+(`85c8fb7`): the values changed here are read only by the live oscillators.
+
+What changed:
+
+- HES and NSF, when the rest volume is chosen: whether a rest of the live note
+  takes the largest volume of the voice's last note or the largest volume since
+  the reset ("long rest", every voice of the song resting for 3 seconds) is now
+  decided **at the key press** and kept until the key is released, instead of
+  following the switch as it changes. A key press is every call of `live_set`
+  with a non-zero period (a press, a new note, or the same period again: the
+  host may pass only the latest of a release and a press, so the period alone
+  does not tell a press). The chips keep the decision in one bit (`live_v6`,
+  set from `long_rest` at the press, cleared by `reset()`); `live_long_rest()`
+  now only stores the switch and no longer re-reads the live oscillator. So a
+  note held across the 3 seconds stays at the volume of the last note until
+  released, and a note pressed after the 3 seconds keeps the largest volume
+  even when the song starts sounding again (while the song voice it follows
+  sounds, the live note follows the song's volume as before). Files:
+  `Hes_Apu`, `Nes_Apu` (2A03 and MMC5), `Nes_Vrc6_Apu`, `Nes_Fme7_Apu`,
+  `Nes_Fds_Apu`, `Nes_Namco_Apu`.
+- HES, the largest volume since the reset (`song_max`): counts only the channel
+  volume of a voice that sounds in wave mode at that moment (`$804` bit 6, DDA,
+  and `$807` bit 7, noise, both clear); a note that switches modes in the
+  middle counts only its wave-mode part. `note_changed` is now also run after a
+  `$807` write (voices 4 and 5), so a switch from noise to wave mode with no
+  `$804` / `$805` write is counted; the write does not change the keyon, so the
+  run only records. A voice that has not sounded a wave-mode note yet
+  (`song_max` still 0) keeps the volume of its last note after the 3 seconds.
+  The largest volume of the last note (`note_max`) and the DDA case of a rest
+  (`note_dda`) are unchanged. NSF unchanged.
+- HES, "every voice rests" (`Hes_Apu::all_resting`, read by `Hes_Emu` at the
+  end of each `run_clocks()`): a voice in DDA mode at that moment (`$804`
+  bit 6) no longer counts as sounding, even with its keyon true (a DDA voice
+  that stopped changing its sample keeps its keyon with no audible output). A
+  voice in noise mode still counts. NSF unchanged.
+
+Classification (ADR 0023): same as the entry of nt-chiptune-player#2519 --
+**no new classification**, and the three conditions for behavior-changing
+patches apply: (i) the output of every call path that does not use the entry
+points is unchanged (checked by nt-chiptune-player: its output-version digests
+and golden tables unchanged, the pinned hashes of the synthetic HES and NSF
+songs of #2519 and of two synthetic HES songs with DDA- and noise-mode writes
+rendered with the previous pin, and a hash comparison of the real HES and NSF
+songs before and after), (ii) the submodule-bump tripwire table in
+`core/src/hes/hes_engine.h` lists it (L-51), (iii) this entry plus the dated
+LGPL-2.1 section 2(b) notice at the top of each modified file.
+
+Files touched: `gme/Hes_Apu.h`, `gme/Hes_Apu.cpp`, `gme/Nes_Apu.h`,
+`gme/Nes_Apu.cpp`, `gme/Nes_Vrc6_Apu.h`, `gme/Nes_Vrc6_Apu.cpp`,
+`gme/Nes_Fme7_Apu.h`, `gme/Nes_Fme7_Apu.cpp`, `gme/Nes_Fds_Apu.h`,
+`gme/Nes_Fds_Apu.cpp`, `gme/Nes_Namco_Apu.h`, `gme/Nes_Namco_Apu.cpp`,
+`NTCP-MODIFICATIONS.md`.
+
 ## Known upstream bugs (not modified)
 
 Bugs found in upstream code during nt-chiptune-player development that this fork

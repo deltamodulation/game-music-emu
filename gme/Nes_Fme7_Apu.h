@@ -4,6 +4,7 @@
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-13 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef NES_FME7_APU_H
 #define NES_FME7_APU_H
 
@@ -52,15 +53,9 @@ public:
 	// nt-chiptune-player fork addition (Issue #2519 / ADR 0161): set by Nsf_Emu once every voice
 	// of the song (all chips) has rested for 3 seconds, cleared when one sounds: a rest of the
 	// live note then takes the largest volume of a note not in envelope mode since the reset instead of the largest of its last
-	// note. Call between frames.
-	void live_long_rest( bool on )
-	{
-		if ( long_rest == on )
-			return;
-		long_rest = on;
-		if ( live_ch >= 0 )
-			live_refresh();
-	}
+	// note. Issue #2529: only for a key pressed while it is on (decided at the press, kept until the
+	// key is released). Call between frames.
+	void live_long_rest( bool on ) { long_rest = on; }
 
 	// Mask and addresses of registers
 	static const unsigned int addr_mask = 0xE000;
@@ -116,6 +111,7 @@ private:
 	struct live_note_t { bool on; unsigned char max; unsigned char song_max; };
 	live_note_t notes [osc_count];
 	bool long_rest;         // Issue #2519: see live_long_rest()
+	bool live_v6;           // Issue #2529: long_rest at the last key press (live_set with a period)
 
 	bool osc_sounding( int index ) const;
 	void notes_changed();

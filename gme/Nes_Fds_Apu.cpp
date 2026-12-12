@@ -2,6 +2,7 @@
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-13 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Nes_Fds_Apu.h"
 
@@ -51,6 +52,7 @@ void Nes_Fds_Apu::reset()
 	note_max = 0;
 	song_max = 0;      // Issue #2519
 	long_rest = false;
+	live_v6 = false;   // Issue #2529
 	live_clear();
 
 	static byte const initial_regs [0x0B] = {
@@ -346,9 +348,9 @@ void Nes_Fds_Apu::run_until( blip_time_t final_end_time )
 
 // The live note's wave from `start` to `end`: its own wave_freq with the song's modulation factor,
 // the song's wave RAM, and the song's envelope gain while the song's note sounds, else the largest
-// gain of its last note (ADR 0161, Issue #2445 addendum, decision 2, V2) -- or, once every voice of
-// the song has rested for 3 seconds (long_rest), the largest gain of its notes since the reset
-// (Issue #2519, V6). Silent while the song
+// gain of its last note (ADR 0161, Issue #2445 addendum, decision 2, V2) -- or, for a key pressed
+// once every voice of the song had rested for 3 seconds (live_v6, decided at the press: Issue
+// #2529), the largest gain of its notes since the reset (Issue #2519, V6). Silent while the song
 // writes the wave RAM ($4089 bit 7, decision 4), and before the song has sounded the wave
 // (note_max is still 0 then).
 void Nes_Fds_Apu::run_live( blip_time_t start, blip_time_t end, int factor, int master_volume )
@@ -363,7 +365,7 @@ void Nes_Fds_Apu::run_live( blip_time_t start, blip_time_t end, int factor, int 
 	int volume = 0;
 	if ( !(regs (0x4089) & 0x80) )
 	{
-		volume = note_on ? env_gain : (long_rest ? song_max : note_max);
+		volume = note_on ? env_gain : (live_v6 ? song_max : note_max);
 		if ( volume > vol_max )
 			volume = vol_max;
 		volume *= master_volume;
@@ -440,6 +442,11 @@ void Nes_Fds_Apu::live_set( int index, int period, Blip_Buffer* out )
 {
 	if ( !sink || (unsigned) index >= (unsigned) osc_count )
 		index = -1;
+
+	// Issue #2529: a key press -- every call with a period, also the same period again -- decides
+	// the rest volume of the live note until the next one (see run_live()).
+	if ( index >= 0 && period )
+		live_v6 = long_rest;
 
 	// The normalized period back to wave_freq (the inverse of get_osc_state's
 	// N = round(65536 * 64 / wave_freq) - 1, rounded). A value outside the 12-bit register, or a

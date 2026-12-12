@@ -4,6 +4,7 @@
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-13 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef NES_NAMCO_APU_H
 #define NES_NAMCO_APU_H
 
@@ -62,7 +63,8 @@ public:
 	// nt-chiptune-player fork addition (Issue #2519 / ADR 0161): set by Nsf_Emu once every voice
 	// of the song (all chips) has rested for 3 seconds, cleared when one sounds: a rest of the
 	// live note then takes the largest volume since the reset instead of the largest of its last
-	// note. Call between frames.
+	// note. Issue #2529: only for a key pressed while it is on (decided at the press, kept until the
+	// key is released). Call between frames.
 	void live_long_rest( bool on ) { long_rest = on; }
 
 public:
@@ -104,6 +106,7 @@ private:
 	live_note_t notes [osc_count]; // keyon now, the largest volume of its last note, and (Issue
 	                               // #2519) the largest volume of its notes since reset
 	bool long_rest;                // Issue #2519: see live_long_rest()
+	bool live_v6;                  // Issue #2529: long_rest at the last key press (live_set with a period)
 	bool osc_sounding( int index ) const;
 	void route_output( int i ) { oscs [i].output = (outs [i] && (sink_mask >> i & 1)) ? sink : outs [i]; }
 	void notes_changed();

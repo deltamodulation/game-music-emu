@@ -4,6 +4,7 @@
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-07 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-13 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef NES_APU_H
 #define NES_APU_H
 
@@ -116,10 +117,11 @@ public:
 	void live_set( int index, int period, Blip_Buffer* out );
 	void live_output( Blip_Buffer* out );
 	// nt-chiptune-player fork addition (Issue #2519 / ADR 0161): set by Nsf_Emu once every voice
-	// of the song (all chips) has rested for 3 seconds, cleared when one sounds: a rest of a live
-	// square then takes the largest constant volume since the reset instead of the largest of
-	// its last note. Call between frames.
-	void live_long_rest( bool );
+	// of the song (all chips) has rested for 3 seconds, cleared when one sounds. A key press made
+	// while it is on (Issue #2529: decided at the press, kept until the key is released) makes a
+	// rest of a live square take the largest constant volume since the reset instead of the
+	// largest of its last note. Call between frames.
+	void live_long_rest( bool on ) { long_rest = on; }
 
 public:
 	Nes_Apu();
@@ -177,6 +179,7 @@ private:
 	struct live_note_t { bool on; bool any; unsigned char max; unsigned char reg0; unsigned char song_max; };
 	live_note_t notes [3];
 	bool long_rest;         // Issue #2519: see live_long_rest()
+	bool live_v6;           // Issue #2529: long_rest at the last key press (live_set with a period)
 
 	bool osc_sounding( int index ) const;
 	void notes_changed();
