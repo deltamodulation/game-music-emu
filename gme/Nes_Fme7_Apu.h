@@ -3,6 +3,7 @@
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef NES_FME7_APU_H
 #define NES_FME7_APU_H
 
@@ -48,6 +49,18 @@ public:
 	// Call between frames.
 	void live_set( int index, int period, Blip_Buffer* out );
 	void live_output( Blip_Buffer* out );
+	// nt-chiptune-player fork addition (Issue #2519 / ADR 0161): set by Nsf_Emu once every voice
+	// of the song (all chips) has rested for 3 seconds, cleared when one sounds: a rest of the
+	// live note then takes the largest volume of a note not in envelope mode since the reset instead of the largest of its last
+	// note. Call between frames.
+	void live_long_rest( bool on )
+	{
+		if ( long_rest == on )
+			return;
+		long_rest = on;
+		if ( live_ch >= 0 )
+			live_refresh();
+	}
 
 	// Mask and addresses of registers
 	static const unsigned int addr_mask = 0xE000;
@@ -98,9 +111,11 @@ private:
 	Blip_Buffer* sink;
 	Blip_Buffer* outs [osc_count]; // the outputs osc_output() was given
 	// Per tone: the visualization's keyon as last seen (`on`) and the largest volume of the
-	// current / last note (`max`; 0 until the song sounds the tone).
-	struct live_note_t { bool on; unsigned char max; };
+	// current / last note (`max`; 0 until the song sounds the tone). Issue #2519: the largest
+	// volume since reset of the notes not in envelope mode (`song_max`).
+	struct live_note_t { bool on; unsigned char max; unsigned char song_max; };
 	live_note_t notes [osc_count];
+	bool long_rest;         // Issue #2519: see live_long_rest()
 
 	bool osc_sounding( int index ) const;
 	void notes_changed();

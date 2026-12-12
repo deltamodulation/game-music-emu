@@ -4,6 +4,7 @@
 // Modified 2026-09-22 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-07 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef NSF_EMU_H
 #define NSF_EMU_H
 
@@ -108,6 +109,10 @@ protected:
 	int fds_osc_of( int index ) const;  // Issue #2456
 	int namco_osc_of( int index ) const; // Issue #2457
 	int vrc7_osc_of( int index ) const; // Issue #2455
+	// nt-chiptune-player fork addition (Issue #2519): CPU clocks every voice has rested for
+	// (counted up to 3 seconds only), see run_clocks().
+	long rest_clocks_;
+	void live_rest_changed( int duration );
 
 	// timing
 	Nes_Cpu::registers_t saved_state;

@@ -2,6 +2,7 @@
 // Modified 2026-08-17, 2026-08-19 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-09-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Hes_Emu.h"
 
@@ -36,6 +37,7 @@ using std::max;
 Hes_Emu::Hes_Emu()
 {
 	timer.raw_load = 0;
+	rest_clocks_ = 0; // nt-chiptune-player fork addition (Issue #2519)
 	set_type( gme_hes_type );
 
 	static const char* const names [Hes_Apu::osc_count] = {
@@ -261,6 +263,7 @@ blargg_err_t Hes_Emu::start_track_( int track )
 
 	apu.reset();
 	mute_sink_.clear(); // nt-chiptune-player fork addition (Issue #2391)
+	rest_clocks_ = 0;   // nt-chiptune-player fork addition (Issue #2519)
 	adpcm.reset();
 	cpu::reset();
 
@@ -587,6 +590,16 @@ blargg_err_t Hes_Emu::run_clocks( blip_time_t& duration_, int )
 	// into mute_sink_ (nothing reads it). See Nsf_Emu::run_clocks (Issue #812).
 	if ( mute_sink_.clear_modified() )
 		mute_sink_.clear();
+
+	// nt-chiptune-player fork addition (Issue #2519 / ADR 0161): how long every voice has rested,
+	// in emulated clocks, checked once per frame (the observation interval); after 3 seconds a
+	// rest of the live note takes the largest volume of the whole run (Hes_Apu::live_long_rest).
+	// It never reaches the output unless a live note is used.
+	if ( !apu.all_resting() )
+		rest_clocks_ = 0;
+	else if ( rest_clocks_ < long_rest_clocks )
+		rest_clocks_ += duration;
+	apu.live_long_rest( rest_clocks_ >= long_rest_clocks );
 
 	return 0;
 }

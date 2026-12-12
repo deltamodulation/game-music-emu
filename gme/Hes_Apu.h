@@ -1,7 +1,7 @@
 // Turbo Grafx 16 (PC Engine) PSG sound chip emulator
 
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
-// Modified 2026-08-17, 2026-08-19, 2026-12-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-08-17, 2026-08-19, 2026-12-04, 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef HES_APU_H
 #define HES_APU_H
 
@@ -30,6 +30,15 @@ struct Hes_Osc
 	unsigned char note_on;
 	unsigned char note_max;
 	int bal_snap;
+	// nt-chiptune-player fork addition (Issue #2519): more bookkeeping for the live note's
+	// rests, also zeroed by reset(). song_max = the largest channel volume of any note since
+	// the reset (V6); note_dda = DDA mode (control bit 6) was on during the current / last note
+	// (D1); pan_keep / snap_keep = the last non-zero `balance` / `bal_snap` (P3; reset() sets
+	// both to 0xFF, the reset value of the pan and of the global balance).
+	unsigned char song_max;
+	unsigned char note_dda;
+	unsigned char pan_keep;
+	int snap_keep;
 
 	Blip_Buffer* outputs [2];
 	Blip_Buffer* chans [3];
@@ -73,6 +82,12 @@ public:
 	// (unmuted) output buffers.
 	void live_set( int index, int period, Blip_Buffer* c, Blip_Buffer* l, Blip_Buffer* r );
 	void live_output( Blip_Buffer* c, Blip_Buffer* l, Blip_Buffer* r );
+	// nt-chiptune-player fork addition (Issue #2519 / ADR 0161): true when no voice sounds (the
+	// visualization's keyon of all six is false), and the switch Hes_Emu sets once every voice has
+	// rested for 3 seconds: a rest of the live note then takes the largest volume the voice has
+	// played since the reset instead of the largest of its last note. Call between frames.
+	bool all_resting() const;
+	void live_long_rest( bool );
 
 public:
 	Hes_Apu();
@@ -92,6 +107,7 @@ private:
 	unsigned sink_mask;   // voices whose output goes to `sink`: the live voice and voices
 	                      // waiting for their next note after the live note moved away
 	Blip_Buffer* sink;
+	bool long_rest;       // Issue #2519: see live_long_rest()
 
 	void write_data_( blip_time_t, int addr, int data );
 	void route_outputs( Hes_Osc& );

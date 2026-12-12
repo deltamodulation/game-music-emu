@@ -1,5 +1,6 @@
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
 // Modified 2026-09-12, 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Nes_Fme7_Apu.h"
 
@@ -59,6 +60,7 @@ void Nes_Fme7_Apu::reset()
 			route_output( i );
 	}
 	memset( notes, 0, sizeof notes );
+	long_rest = false; // Issue #2519
 	live_clear();
 
 	for ( int i = 0; i < osc_count; i++ )
@@ -212,6 +214,8 @@ void Nes_Fme7_Apu::notes_changed()
 			int const v = regs [010 + i] & 0x0F;
 			if ( !n.on || v > n.max )
 				n.max = (unsigned char) v;
+			if ( !(regs [010 + i] & 0x10) && v > n.song_max )
+				n.song_max = (unsigned char) v; // Issue #2519: not in envelope mode
 			if ( !n.on && (sink_mask >> i & 1) && i != live_ch )
 			{
 				sink_mask &= ~(1u << i);
@@ -227,7 +231,8 @@ void Nes_Fme7_Apu::notes_changed()
 
 // Re-read the volume the live tone follows from the song's tone (ADR 0161, Issue #2445 addendum,
 // decisions 2 and 4): the song's own volume while it sounds, the largest of its last note while it
-// rests. Silent if the song has not sounded the tone yet (`max` is still 0 then), and while the
+// rests -- or, once every voice of the song has rested for 3 seconds (long_rest), the largest
+// volume since the reset of its notes not in envelope mode (Issue #2519, V6). Silent if the song has not sounded the tone yet (`max` is still 0 then), and while the
 // song's tone is noise only (tone off, noise on in the mixer) or in envelope mode (volume bit 4):
 // libgme plays neither noise nor envelope. The period is the host's.
 void Nes_Fme7_Apu::live_refresh()
@@ -239,7 +244,7 @@ void Nes_Fme7_Apu::live_refresh()
 	bool const envelope = (vol_mode & 0x10) != 0;
 	int v = 0;
 	if ( live_period && !noise_only && !envelope )
-		v = n.on ? (vol_mode & 0x0F) : n.max;
+		v = n.on ? (vol_mode & 0x0F) : (long_rest ? n.song_max : n.max);
 	live_vol = v;
 }
 

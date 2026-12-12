@@ -1,5 +1,5 @@
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
-// Modified 2026-08-17, 2026-08-19, 2026-12-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-08-17, 2026-08-19, 2026-12-04, 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Hes_Apu.h"
 
@@ -46,6 +46,7 @@ Hes_Apu::Hes_Apu()
 	live_period = 0;
 	sink_mask = 0;
 	sink = 0;
+	long_rest = false;
 
 	reset();
 }
@@ -63,6 +64,8 @@ void Hes_Apu::reset()
 		osc->noise_lfsr = 1;
 		osc->control    = 0x40;
 		osc->balance    = 0xFF;
+		osc->pan_keep   = 0xFF; // nt-chiptune-player fork addition (Issue #2519)
+		osc->snap_keep  = 0xFF;
 	}
 	while ( osc != oscs );
 
@@ -72,6 +75,7 @@ void Hes_Apu::reset()
 	// unless a live note was used.
 	live_ch = -1;
 	live_period = 0;
+	long_rest = false; // Issue #2519
 	memset( &live_osc, 0, offsetof (Hes_Osc,outputs) );
 	live_osc.outputs [0] = 0;
 	live_osc.outputs [1] = 0;
@@ -288,16 +292,30 @@ void Hes_Apu::route_outputs( Hes_Osc& osc )
 // of a voice's gain. `on` is the visualization's keyon. A voice whose output the live note took
 // away comes back at its next note (on goes false -> true), at the center-waves baseline so the
 // real buffer, which was brought to zero when the live note took the voice, sees a clean start.
+// nt-chiptune-player (Issue #2519): also the bookkeeping of the live note's rests -- the largest
+// volume since the reset, whether the note had DDA mode on, and the last non-zero pan / global
+// balance. Recorded on every recomputation, whether the voice sounds or not.
 void Hes_Apu::note_changed( Hes_Osc& osc )
 {
 	bool on = (osc.control & 0x80) && (osc.volume [0] | osc.volume [1]);
 	if ( on )
 	{
 		if ( !osc.note_on )
+		{
 			osc.note_max = 0;
+			osc.note_dda = 0;
+		}
 		if ( (osc.control & 0x1F) > osc.note_max )
 			osc.note_max = (unsigned char) (osc.control & 0x1F);
+		if ( osc.note_max > osc.song_max )
+			osc.song_max = osc.note_max;
+		if ( osc.control & 0x40 )
+			osc.note_dda = 1;
 	}
+	if ( osc.balance )
+		osc.pan_keep = osc.balance;
+	if ( osc.bal_snap )
+		osc.snap_keep = osc.bal_snap;
 
 	if ( sink_mask )
 	{
@@ -465,11 +483,15 @@ void Hes_Apu::live_output( Blip_Buffer* c, Blip_Buffer* l, Blip_Buffer* r )
 // Re-read what the live oscillator follows from the song voice (wave memory, pan, volume) and
 // recompute its outputs. The oscillator is silent -- volume 0, which also ramps its output back
 // to zero on its next run -- while no key is down, or while the song voice is in DDA or noise
-// mode (its wave memory is not what the song plays then). Volume: the song's own while the
-// voice sounds; during a rest the largest volume of the last note (ADR 0161 decision 2).
-// The pan and the global balance are the song voice's, computed with the balance as it was when
-// the song voice's own gain was last computed (upstream refreshes only voice 0 on a $801 write,
-// so the other voices keep an older balance; the live note follows the voice it replaces).
+// mode (its wave memory is not what the song plays then), or rests after a note that had DDA
+// mode on (Issue #2519, D1: same reason). Volume: the song's own while the voice sounds; during
+// a rest the largest volume of the last note (ADR 0161 decision 2), or, once every voice has
+// rested for 3 seconds (long_rest), the largest volume the voice has played since the reset
+// (Issue #2519, V6). The pan and the global balance are the song voice's, computed with the
+// balance as it was when the song voice's own gain was last computed (upstream refreshes only
+// voice 0 on a $801 write, so the other voices keep an older balance; the live note follows the
+// voice it replaces) -- except that a pan or global balance of 0 (both sides 0: the song silences
+// the voice) is replaced by the last non-zero one, also while the voice sounds (Issue #2519, P3).
 void Hes_Apu::live_refresh()
 {
 	Hes_Osc const& song = oscs [live_ch];
@@ -481,8 +503,13 @@ void Hes_Apu::live_refresh()
 	live.noise   = 0;
 
 	int left = 0, right = 0;
-	if ( live_period && !(song.control & 0x40) && !(song.noise & 0x80) )
-		osc_gains( song.note_on ? (song.control & 0x1F) : song.note_max, song.balance, song.bal_snap, &left, &right );
+	if ( live_period && !(song.control & 0x40) && !(song.noise & 0x80) && (song.note_on || !song.note_dda) )
+	{
+		int const vol = song.note_on ? (song.control & 0x1F) : (long_rest ? song.song_max : song.note_max);
+		int const pan = song.balance  ? song.balance  : song.pan_keep;
+		int const bal = song.bal_snap ? song.bal_snap : song.snap_keep;
+		osc_gains( vol, pan, bal, &left, &right );
+	}
 
 	Blip_Buffer* out0 = live.chans [0]; // center
 	Blip_Buffer* out1 = 0;
@@ -520,6 +547,24 @@ void Hes_Apu::live_refresh()
 	live.volume [1] = right;
 	live.outputs [0] = out0;
 	live.outputs [1] = out1;
+}
+
+// nt-chiptune-player fork addition (Issue #2519): see Hes_Apu.h.
+bool Hes_Apu::all_resting() const
+{
+	for ( int i = 0; i < osc_count; i++ )
+		if ( oscs [i].note_on )
+			return false;
+	return true;
+}
+
+void Hes_Apu::live_long_rest( bool on )
+{
+	if ( long_rest == on )
+		return;
+	long_rest = on;
+	if ( live_ch >= 0 )
+		live_refresh();
 }
 
 // Silence the live oscillator: it ramps what it put in the real buffers back to zero at time 0 of

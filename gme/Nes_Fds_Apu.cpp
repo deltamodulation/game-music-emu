@@ -1,6 +1,7 @@
 // Game_Music_Emu https://bitbucket.org/mpyne/game-music-emu/
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Nes_Fds_Apu.h"
 
@@ -48,6 +49,8 @@ void Nes_Fds_Apu::reset()
 	}
 	note_on = false;
 	note_max = 0;
+	song_max = 0;      // Issue #2519
+	long_rest = false;
 	live_clear();
 
 	static byte const initial_regs [0x0B] = {
@@ -343,7 +346,9 @@ void Nes_Fds_Apu::run_until( blip_time_t final_end_time )
 
 // The live note's wave from `start` to `end`: its own wave_freq with the song's modulation factor,
 // the song's wave RAM, and the song's envelope gain while the song's note sounds, else the largest
-// gain of its last note (ADR 0161, Issue #2445 addendum, decision 2, V2). Silent while the song
+// gain of its last note (ADR 0161, Issue #2445 addendum, decision 2, V2) -- or, once every voice of
+// the song has rested for 3 seconds (long_rest), the largest gain of its notes since the reset
+// (Issue #2519, V6). Silent while the song
 // writes the wave RAM ($4089 bit 7, decision 4), and before the song has sounded the wave
 // (note_max is still 0 then).
 void Nes_Fds_Apu::run_live( blip_time_t start, blip_time_t end, int factor, int master_volume )
@@ -358,7 +363,7 @@ void Nes_Fds_Apu::run_live( blip_time_t start, blip_time_t end, int factor, int 
 	int volume = 0;
 	if ( !(regs (0x4089) & 0x80) )
 	{
-		volume = note_on ? env_gain : note_max;
+		volume = note_on ? env_gain : (long_rest ? song_max : note_max);
 		if ( volume > vol_max )
 			volume = vol_max;
 		volume *= master_volume;
@@ -379,6 +384,8 @@ void Nes_Fds_Apu::notes_changed()
 	{
 		if ( !note_on || env_gain > note_max )
 			note_max = env_gain;
+		if ( env_gain > song_max )
+			song_max = env_gain; // Issue #2519
 		if ( !note_on && sunk && live_ch < 0 )
 		{
 			sunk = false;

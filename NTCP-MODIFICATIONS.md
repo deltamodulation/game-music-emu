@@ -1984,6 +1984,75 @@ LGPL-2.1 section 2(b) notice at the top of the modified files.
 Files touched: `gme/Nes_Vrc7_Apu.cpp`, `gme/Nes_Vrc7_Apu.h`,
 `NTCP-MODIFICATIONS.md`.
 
+### 2026-12-12 -- HES / NSF: the pan, the volume and the DDA case of the live note while the song rests (nt-chiptune-player#2519)
+
+Behavior-changing patch to the live note of the play mode (the entries of
+nt-chiptune-player#2391, #2446, #2453, #2454, #2456 and #2457 above). It only
+changes what the live note plays while the song voice it follows rests; no new
+C API. **Not calling `gme_hes_set_live_note` / `gme_nsf_set_live_note`, or
+calling them with `index` = -1, leaves the output bit-identical to the previous
+pin** (`678df43`): every value added here is bookkeeping that reaches the
+output only through the live oscillators.
+
+What changed:
+
+- HES, pan (`Hes_Apu::live_refresh`): when the song voice's pan (`$805`) is 0
+  (all 8 bits zero) the live note uses the last non-zero pan of that voice;
+  when the voice's `bal_snap` (the global balance of its last gain computation)
+  is 0, the last non-zero `bal_snap`. A pan with only one side at 0 (`$F0`,
+  `$0F`, ...) is used as it is. Both remembered values start at `0xFF` (the
+  reset value of the pan and of the global balance) after `reset()`, and are
+  updated on every gain computation (`note_changed`), whether the voice sounds
+  or not. This applies while the voice sounds as well (a voice whose pan goes to
+  0 at volume 31 keeps a small non-zero gain, so its keyon stays true).
+- HES, DDA (`Hes_Apu::live_refresh` / `note_changed`): a voice whose last note
+  (the last interval with keyon true) had DDA mode (`$804` bit 6) on stays
+  silent through the rest that follows; a later note in wave mode makes its
+  rests sound again. (While DDA mode is on the live note was already silent.)
+- HES and NSF, volume of a rest: still the largest volume of the voice's last
+  note, except while **every voice of the song has rested for at least 3
+  seconds**: then the largest volume the voice has played since the reset
+  (`start_track`). "Every voice" is the visualization's keyon of every voice
+  (HES: `note_on` of the six oscillators; NSF: `channel_state().enabled` of
+  every voice of every chip, which the song oscillator of the voice played by
+  hand keeps reporting). The 3 seconds are counted in emulated clocks at the
+  end of each `run_clocks()` (one frame, the observation interval), by
+  `Hes_Emu` (`rest_clocks_`, `Hes_Apu::all_resting()` / `live_long_rest()`) and
+  `Nsf_Emu` (`rest_clocks_`, `live_rest_changed()`, which passes the switch to
+  the 2A03, MMC5, VRC6, S5B, FDS and N163 with `live_long_rest()`). The count
+  starts again as soon as one voice sounds. Both counters are reset by
+  `start_track`.
+- The "largest volume since the reset" (`song_max`) counts the same value as
+  the largest volume of the last note: HES the channel volume (`$804` bits
+  0-4, DDA notes included); 2A03 / MMC5 squares only constant-volume notes
+  (`regs [0]` bit 4 set; the low 4 bits of an envelope-mode note are the
+  envelope's period), so a rest after an envelope-mode note still restarts its
+  envelope at each key press as before; VRC6 squares the volume, the VRC6 saw
+  its accumulator rate; S5B the volume register's low 4 bits outside envelope
+  mode; N163 the 4-bit volume; FDS `env_gain`. The triangle and the VRC7 are
+  unchanged (no volume of a rest).
+
+Classification (ADR 0023): not an addition-only change (existing function
+bodies are modified), not a memory-safety fix, not an upstream logic bug and
+not an NSF-specification fix. Like the live-note entries above it changes
+behavior only for callers of the live-note entry points, so it takes **no new
+classification** and the three conditions for behavior-changing patches apply:
+(i) the output of every call path that does not use the entry points is
+unchanged (checked by nt-chiptune-player: its output-version digests and
+golden tables unchanged, pinned hashes of synthetic HES and NSF songs with
+long rests, pan 0 and DDA notes rendered with the previous pin, and a hash
+comparison of the real HES and NSF songs before and after), (ii) the
+submodule-bump tripwire table in `core/src/hes/hes_engine.h` lists it, (iii)
+this entry plus the dated LGPL-2.1 section 2(b) notice at the top of each
+modified file.
+
+Files touched: `gme/Hes_Apu.h`, `gme/Hes_Apu.cpp`, `gme/Hes_Emu.h`,
+`gme/Hes_Emu.cpp`, `gme/Nes_Apu.h`, `gme/Nes_Apu.cpp`, `gme/Nes_Vrc6_Apu.h`,
+`gme/Nes_Vrc6_Apu.cpp`, `gme/Nes_Fme7_Apu.h`, `gme/Nes_Fme7_Apu.cpp`,
+`gme/Nes_Fds_Apu.h`, `gme/Nes_Fds_Apu.cpp`, `gme/Nes_Namco_Apu.h`,
+`gme/Nes_Namco_Apu.cpp`, `gme/Nsf_Emu.h`, `gme/Nsf_Emu.cpp`,
+`NTCP-MODIFICATIONS.md`.
+
 ## Known upstream bugs (not modified)
 
 Bugs found in upstream code during nt-chiptune-player development that this fork

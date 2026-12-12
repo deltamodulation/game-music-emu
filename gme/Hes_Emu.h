@@ -4,6 +4,7 @@
 // Modified 2026-08-17, 2026-08-19 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-09-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef HES_EMU_H
 #define HES_EMU_H
 
@@ -103,6 +104,11 @@ private:
 	// nt-chiptune-player fork addition (Issue #2391): where the voice that is being played by
 	// hand writes its own (silenced) output; cleared after every frame like Nsf_Emu::mute_sink_.
 	Blip_Buffer mute_sink_;
+
+	// nt-chiptune-player fork addition (Issue #2519): clocks every voice has rested for (counted
+	// up to long_rest_clocks only), see run_clocks().
+	enum { long_rest_clocks = 3 * 7159091 };
+	blip_time_t rest_clocks_;
 
 	// large items
 	Hes_Apu apu;

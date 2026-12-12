@@ -2,6 +2,7 @@
 // Modified 2026-09-22 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-07 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Nsf_Emu.h"
 
@@ -66,6 +67,7 @@ Nsf_Emu::Nsf_Emu()
 	fds_bankswitched = false;  // PR #580 review L-1: match fds/etc ctor init discipline
 	live_voice_ = -1;		  // nt-chiptune-player fork addition (Issue #2446)
 	live_apu_   = 0;
+	rest_clocks_ = 0;		  // nt-chiptune-player fork addition (Issue #2519)
 
 	set_type( gme_nsf_type );
 	set_silence_lookahead( 6 );
@@ -711,6 +713,7 @@ blargg_err_t Nsf_Emu::start_track_( int track )
 	apu.reset( pal_only, (header_.speed_flags & 0x20) ? 0x3F : 0 );
 	live_voice_ = -1; // nt-chiptune-player fork addition (Issue #2446): the resets drop the live note
 	live_apu_   = 0;
+	rest_clocks_ = 0; // nt-chiptune-player fork addition (Issue #2519)
 	apu.write_register( 0, 0x4015, 0x0F );
 	apu.write_register( 0, 0x4017, (header_.speed_flags & 0x10) ? 0x80 : 0 );
 	#if !NSF_EMU_APU_ONLY
@@ -826,7 +829,40 @@ blargg_err_t Nsf_Emu::run_clocks( blip_time_t& duration, int )
 	if ( mute_sink_.clear_modified() )
 		mute_sink_.clear();
 
+	live_rest_changed( duration ); // nt-chiptune-player fork addition (Issue #2519)
+
 	return 0;
+}
+
+// nt-chiptune-player fork addition (Issue #2519 / ADR 0161): how long every voice of the song has
+// rested (the visualization's keyon of every row, across the 2A03 and the expansion chips, is
+// false), in emulated clocks, checked once per frame (the observation interval). After 3 seconds
+// a rest of the live note takes the largest volume of the whole run instead of the largest of its
+// last note (the chips' live_long_rest; the VRC7 and the triangle have no such rest volume). It
+// never reaches the output unless a live note is used.
+void Nsf_Emu::live_rest_changed( int duration )
+{
+	bool any = false;
+	for ( int i = 0; i < voice_count() && !any; i++ )
+	{
+		gme_nsf_channel_state_t st;
+		channel_state( i, &st );
+		any = st.enabled != 0;
+	}
+	long const limit = (long) (clock_rate_ * 3 + 0.5);
+	if ( any )
+		rest_clocks_ = 0;
+	else if ( rest_clocks_ < limit )
+		rest_clocks_ += duration;
+	bool const long_rest = rest_clocks_ >= limit;
+	apu.live_long_rest( long_rest );
+	#if !NSF_EMU_APU_ONLY
+	if ( mmc5  ) mmc5 ->live_long_rest( long_rest );
+	if ( vrc6  ) vrc6 ->live_long_rest( long_rest );
+	if ( fme7  ) fme7 ->live_long_rest( long_rest );
+	if ( fds   ) fds  ->live_long_rest( long_rest );
+	if ( namco ) namco->live_long_rest( long_rest );
+	#endif
 }
 
 // nt-chiptune-player fork addition (Issue #558): read-only per-channel state

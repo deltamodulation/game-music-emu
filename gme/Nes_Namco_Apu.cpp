@@ -2,6 +2,7 @@
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-09 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Nes_Namco_Apu.h"
 
@@ -63,6 +64,7 @@ void Nes_Namco_Apu::reset()
 			route_output( i );
 	}
 	memset( notes, 0, sizeof notes );
+	long_rest = false; // Issue #2519
 	live_clear();
 }
 
@@ -260,6 +262,8 @@ void Nes_Namco_Apu::notes_changed()
 			int const v = reg [i * 8 + 0x47] & 15;
 			if ( !n.on || v > n.max )
 				n.max = (unsigned char) v;
+			if ( v > n.song_max )
+				n.song_max = (unsigned char) v; // Issue #2519
 			if ( !n.on && (sink_mask >> i & 1) && i != live_ch )
 			{
 				sink_mask &= ~(1u << i);
@@ -274,7 +278,8 @@ void Nes_Namco_Apu::notes_changed()
 // The live note's oscillator up to `nes_end_time`, the same way run_until() runs a channel: the
 // song's wave length, wave place and wave RAM, and the song's volume while the song's note sounds,
 // else the largest volume of its last note (ADR 0161, Issue #2445 addendum, decision 2, V2; 0
-// before the song has sounded the channel). Its frequency is the normalized period back to 18
+// before the song has sounded the channel) -- or, once every voice of the song has rested for 3
+// seconds (long_rest), the largest volume of its notes since the reset (Issue #2519, V6). Its frequency is the normalized period back to 18
 // bits with the channel count and wave length of now (the inverse of get_osc_state's
 // N = round(983040 * active * length / freq) - 1, rounded); a frequency the song's channel could
 // not play (above 0x3FFFF, or below run_until()'s floor of 64 * active) is silent. The nibble
@@ -292,7 +297,7 @@ void Nes_Namco_Apu::run_live( blip_time_t nes_end_time )
 	const uint8_t* osc_reg = &reg [live_ch * 8 + 0x40];
 	int const wave_size = 32 - (osc_reg [4] >> 2 & 7) * 4;
 	live_note_t const& n = notes [live_ch];
-	int const volume = n.on ? (osc_reg [7] & 15) : n.max;
+	int const volume = n.on ? (osc_reg [7] & 15) : (long_rest ? n.song_max : n.max);
 	int32_t freq = 0;
 	if ( live_period > 0 && wave_size > 0 )
 	{

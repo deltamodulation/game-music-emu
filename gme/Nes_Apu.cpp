@@ -1,5 +1,6 @@
 // Nes_Snd_Emu 0.1.8. http://www.slack.net/~ant/
 // Modified 2026-09-12, 2026-11-06, 2026-12-07 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Nes_Apu.h"
 
@@ -37,6 +38,7 @@ Nes_Apu::Nes_Apu() :
 	memset( live_sq.reg_written, 0, sizeof live_sq.reg_written );
 	memset( live_tri.reg_written, 0, sizeof live_tri.reg_written );
 	memset( notes, 0, sizeof notes );
+	long_rest = false; // Issue #2519
 
 	tempo_ = 1.0;
 	dmc.apu = this;
@@ -123,6 +125,7 @@ void Nes_Apu::reset( bool pal_mode, int initial_dmc_dac )
 			route_output( i );
 	}
 	memset( notes, 0, sizeof notes );
+	long_rest = false; // Issue #2519
 	live_sq.reset();
 	live_sq.output = NULL;
 	live_tri.reset();
@@ -573,7 +576,9 @@ bool Nes_Apu::osc_sounding( int i ) const
 
 // Note bookkeeping, run after every write and frame step that can change a keyon. It never
 // reaches the output unless a live note is used. An oscillator whose output the live note took
-// away comes back at its next note (keyon false -> true).
+// away comes back at its next note (keyon false -> true). Issue #2519: a square also keeps the
+// largest volume of its constant-volume notes since the reset (`song_max`; the low 4 bits of an
+// envelope-mode note are the envelope's period, not a volume).
 void Nes_Apu::notes_changed()
 {
 	for ( int i = 0; i < 3; i++ )
@@ -585,6 +590,8 @@ void Nes_Apu::notes_changed()
 			int const v = (i < 2) ? (i ? square2 : square1).volume() : 15;
 			if ( !n.on || v > n.max )
 				n.max = (unsigned char) v;
+			if ( i < 2 && (oscs [i]->regs [0] & 0x10) && v > n.song_max )
+				n.song_max = (unsigned char) v;
 			n.reg0 = oscs [i]->regs [0];
 			n.any = true;
 			if ( !n.on && (sink_mask >> i & 1) && i != live_ch )
@@ -613,7 +620,9 @@ void Nes_Apu::live_sink( Blip_Buffer* b )
 // Re-read what the live oscillator follows from the song oscillator. Square: the control
 // register ($4000 / $4004: duty, envelope, volume) -- the song's own while it sounds; while it
 // rests, the one of its last note, with that note's largest volume if it was a constant volume
-// (ADR 0161, Issue #2445 addendum, decision 2.1); silent if the song has not sounded it yet.
+// (ADR 0161, Issue #2445 addendum, decision 2.1) -- or, once every voice of the song has rested
+// for 3 seconds (long_rest), with the largest constant volume since the reset (Issue #2519, V6);
+// silent if the song has not sounded it yet.
 // No length counter, no sweep (the negate bit keeps the sweep's mute test off, and the sweep is
 // never clocked), and the period is the host's. Triangle: always sounds while a period is given
 // (no length counter, no linear counter, no $4015); with no period its output is brought back
@@ -647,7 +656,7 @@ void Nes_Apu::live_refresh()
 		if ( n.on )
 			r0 = oscs [live_ch]->regs [0];
 		else if ( n.reg0 & 0x10 )
-			r0 = (n.reg0 & 0xE0) | 0x10 | n.max;
+			r0 = (n.reg0 & 0xE0) | 0x10 | (long_rest ? n.song_max : n.max);
 		else
 			r0 = n.reg0;
 	}
@@ -657,6 +666,16 @@ void Nes_Apu::live_refresh()
 	q.regs [2] = (unsigned char) (live_period & 0xFF);
 	q.regs [3] = (unsigned char) ((live_period >> 8) & 7);
 	q.length_counter = 1;
+}
+
+// Issue #2519: see Nes_Apu.h. Only the squares' rests read it (the triangle has no volume).
+void Nes_Apu::live_long_rest( bool on )
+{
+	if ( long_rest == on )
+		return;
+	long_rest = on;
+	if ( (unsigned) live_ch < 2 )
+		live_refresh();
 }
 
 // Silence the live oscillator: bring what it put in its output back to zero now, then let go.

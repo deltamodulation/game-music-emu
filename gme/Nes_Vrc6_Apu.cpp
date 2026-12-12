@@ -1,5 +1,6 @@
 // Nes_Snd_Emu 0.1.8. http://www.slack.net/~ant/
 // Modified 2026-09-12, 2026-11-06, 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Nes_Vrc6_Apu.h"
 
@@ -51,6 +52,7 @@ void Nes_Vrc6_Apu::reset()
 			route_output( i );
 	}
 	memset( notes, 0, sizeof notes );
+	long_rest = false; // Issue #2519
 	live_clear_osc();
 
 	for ( int i = 0; i < osc_count; i++ )
@@ -336,6 +338,8 @@ void Nes_Vrc6_Apu::notes_changed()
 			int const v = oscs [i].regs [0] & (i < 2 ? 0x0F : 0x3F);
 			if ( !n.on || v > n.max )
 				n.max = (unsigned char) v;
+			if ( v > n.song_max )
+				n.song_max = (unsigned char) v; // Issue #2519
 			n.reg0 = oscs [i].regs [0];
 			if ( !n.on && (sink_mask >> i & 1) && i != live_ch )
 			{
@@ -354,7 +358,8 @@ void Nes_Vrc6_Apu::notes_changed()
 // addendum, decisions 2, 2.1 and 4). Square: $x000 (mode, duty, volume) -- the song's own while it
 // sounds; while it rests, the duty of its last note with that note's largest volume. Saw: the
 // accumulator rate ($B000 bits 0-5), the song's own while it sounds, the largest of its last note
-// while it rests. Silent if the song has not sounded the voice yet (`max` is still 0 then), and a
+// while it rests. Once every voice of the song has rested for 3 seconds (long_rest), a rest takes
+// the largest of all its notes since the reset instead (Issue #2519, V6). Silent if the song has not sounded the voice yet (`max` is still 0 then), and a
 // square also while the song's current $x000 has the mode bit (constant output). The period is
 // the host's.
 void Nes_Vrc6_Apu::live_refresh()
@@ -367,9 +372,9 @@ void Nes_Vrc6_Apu::live_refresh()
 		if ( n.on )
 			r0 = song.regs [0];
 		else if ( live_ch < 2 )
-			r0 = (n.reg0 & 0x70) | n.max;
+			r0 = (n.reg0 & 0x70) | (long_rest ? n.song_max : n.max);
 		else
-			r0 = n.max;
+			r0 = long_rest ? n.song_max : n.max;
 	}
 	int const r = live_period ? live_period - 1 : 0;
 	live_osc.regs [0] = (uint8_t) r0;

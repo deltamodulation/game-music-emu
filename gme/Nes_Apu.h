@@ -3,6 +3,7 @@
 // Nes_Snd_Emu 0.1.8
 // Modified 2026-09-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-07 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #ifndef NES_APU_H
 #define NES_APU_H
 
@@ -114,6 +115,11 @@ public:
 	// Call between frames (the oscillators' time is 0 then).
 	void live_set( int index, int period, Blip_Buffer* out );
 	void live_output( Blip_Buffer* out );
+	// nt-chiptune-player fork addition (Issue #2519 / ADR 0161): set by Nsf_Emu once every voice
+	// of the song (all chips) has rested for 3 seconds, cleared when one sounds: a rest of a live
+	// square then takes the largest constant volume since the reset instead of the largest of
+	// its last note. Call between frames.
+	void live_long_rest( bool );
 
 public:
 	Nes_Apu();
@@ -166,9 +172,11 @@ private:
 	Blip_Buffer* outs [osc_count]; // the outputs osc_output() was given
 	// Per oscillator 0-2: the visualization's keyon as last seen (`on`), whether it has
 	// sounded since reset (`any`), the largest volume of the current / last note (`max`) and
-	// the control register ($4000 / $4004) at the last moment it sounded (`reg0`).
-	struct live_note_t { bool on; bool any; unsigned char max; unsigned char reg0; };
+	// the control register ($4000 / $4004) at the last moment it sounded (`reg0`); Issue #2519:
+	// the largest volume of its constant-volume notes since reset (`song_max`, squares only).
+	struct live_note_t { bool on; bool any; unsigned char max; unsigned char reg0; unsigned char song_max; };
 	live_note_t notes [3];
+	bool long_rest;         // Issue #2519: see live_long_rest()
 
 	bool osc_sounding( int index ) const;
 	void notes_changed();
