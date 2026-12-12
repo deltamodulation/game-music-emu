@@ -15,6 +15,15 @@ static int const period = 36; // NES CPU clocks per FM clock
 Nes_Vrc7_Apu::Nes_Vrc7_Apu()
 {
 	opll = 0;
+	// nt-chiptune-player fork change (Issue #2505): osc_output() looks at the route and the levels it is leaving,
+	// and init() calls it before reset(), so they must not be left uninitialized.
+	mono.output = 0;
+	mono.last_amp = 0;
+	for ( int i = 0; i < osc_count; ++i )
+	{
+		oscs [i].output = 0;
+		oscs [i].last_amp = 0;
+	}
 }
 
 blargg_err_t Nes_Vrc7_Apu::init()
@@ -38,8 +47,34 @@ Nes_Vrc7_Apu::~Nes_Vrc7_Apu()
 void Nes_Vrc7_Apu::set_output( Blip_Buffer* buf )
 {
 	for ( int i = 0; i < osc_count; ++i )
-		oscs [i].output = buf;
-	output_changed();
+		osc_output( i, buf ); // nt-chiptune-player fork change (Issue #2505): takes the levels off first, see drop_levels()
+}
+
+// nt-chiptune-player fork addition (Issue #2505): called before a channel's output changes. Takes every
+// channel's current level off the buffer it was added to (at the next sample to synthesize) and starts all of
+// them again from 0, as after reset(): the first sample on the new route adds the full levels to the buffers
+// it now goes to. Without this the levels of the old route stay on their buffers (they fade out only through
+// the buffer's high-pass) and the new route adds the levels from 0 on top of them: a step, heard as a click,
+// every time a channel is muted or unmuted in the middle of a song.
+void Nes_Vrc7_Apu::drop_levels()
+{
+	if ( mono.output )
+	{
+		if ( mono.last_amp )
+			synth.offset( next_time, -mono.last_amp, mono.output );
+	}
+	else
+	{
+		for ( int i = 0; i < osc_count; ++i )
+		{
+			Vrc7_Osc& osc = oscs [i];
+			if ( osc.output && osc.last_amp )
+				synth.offset( next_time, -osc.last_amp, osc.output );
+		}
+	}
+	mono.last_amp = 0;
+	for ( int i = 0; i < osc_count; ++i )
+		oscs [i].last_amp = 0;
 }
 
 void Nes_Vrc7_Apu::output_changed()
@@ -53,15 +88,7 @@ void Nes_Vrc7_Apu::output_changed()
 			break;
 		}
 	}
-
-	if ( mono.output )
-	{
-		for ( int i = osc_count; --i; )
-		{
-			mono.last_amp += oscs [i].last_amp;
-			oscs [i].last_amp = 0;
-		}
-	}
+	// (the levels of every channel are 0 here: drop_levels() runs before any change of an output)
 }
 
 void Nes_Vrc7_Apu::reset()

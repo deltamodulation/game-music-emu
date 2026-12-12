@@ -1321,9 +1321,76 @@ the dated LGPL-2.1 section 2(b) notice at the top of the modified file.
 Not changed (noticed while checking, out of scope): switching between the two
 paths while a song plays (muting or unmuting a channel in the middle) leaves
 the level of the old path on the buffer, which decays through the buffer's
-high-pass filter (a short click). It was there before this change.
+high-pass filter (a short click). It was there before this change (fixed by the next entry, nt-chiptune-player#2505).
 
 Files touched: `gme/Nes_Vrc7_Apu.cpp`, `NTCP-MODIFICATIONS.md`.
+
+### 2026-12-12 -- VRC7: muting or unmuting a channel in the middle of a song no longer steps the output by the whole mix (nt-chiptune-player#2505)
+
+`Nes_Vrc7_Apu` keeps the level it has added to the output buffer in
+`mono.last_amp` (the optimal case: all six channels go to the same
+`Blip_Buffer`) or in each `oscs [i].last_amp` (the per-channel path), and
+`run_until()` adds only the change from that level. A channel is muted by
+`Nsf_Emu::set_voice()` sending it to `mute_sink_`, which calls `osc_output()`
+and then `output_changed()`. `output_changed()` only chose the path for the
+next sample: the level the old path had added stayed on its buffer (it fades
+out only through the buffer's high-pass filter), while the new path started
+from 0 and added its levels on top. Muting a channel therefore stepped the
+output by the level of the whole mix at that moment (up to 8770 for the test
+song, against at most 4039 for any one channel's own peak). Unmuting did the
+same in the other direction: the muted channel's own level, kept while it went
+to the sink, was carried by `output_changed()` into `mono.last_amp` as if it
+were already on the buffer, so the channel entered without its DC level, and
+the levels of channel 0 were not carried at all.
+
+`osc_output()` (and so `set_output()`) now calls the new `drop_levels()`
+before an output really changes. It subtracts every channel's level from the
+buffer that level was added to, at the next sample to synthesize (`next_time`,
+where `run_until()` continues), and sets all the levels to 0, as after
+`reset()`. The first sample on the new route then adds the full levels of the
+channels still sounding to the buffers they go to, at the same time position:
+the net change for them is 0, and the channel that was muted is gone from the
+buffer in one step. An output that does not change (`Music_Emu::mute_voices()`
+calls `set_voice()` for every voice, changed or not) does nothing.
+`output_changed()` lost the loop that carried the per-channel levels into
+`mono.last_amp`: it skipped channel 0, mixed the 1x scale of the old
+per-channel amplitude with the 2x scale of the optimal case, and all the
+levels are 0 there now. The constructor now zeroes `mono` and `oscs [].output`
+/ `last_amp` (they were read by `init()` -> `set_output( 0 )` before
+`reset()`; they were never set before that, and `drop_levels()` would read
+them).
+
+What is left, and cannot be removed: the muted channel's value at that instant
+is a step (a waveform cannot be cut or entered without one), and the high-pass
+filter has already taken the DC share of that channel out of the output, so a
+short tail of that share follows (a few percent of the channel's own peak
+after 5 ms, nothing after 20 ms). Measured on the six-channel test song of
+nt-chiptune-player (`core/tests/test_nsf_vrc7_mask_click.cpp`: four switch
+times, each of the six channels, both directions), as the largest absolute
+difference from the run that had the channel muted (unmuted) from the start,
+counted from the first sample the switch changes:
+
+| | 0-5 ms before | 0-5 ms after | 5-20 ms before | 5-20 ms after | after 20 ms before | after 20 ms after |
+|---|---|---|---|---|---|---|
+| muting | 8770 | 2515 | 1346 | 77 | 5 | 1 |
+| unmuting | 2942 | 2515 | 459 | 76 | 2 | 1 |
+
+(the channels' own peaks, which bound the unavoidable step, are 3330 to 4039).
+
+Classification (ADR 0023): not an addition-only change, but the output of a
+song that never changes its mask is bit-exact before and after (the first
+mask, set right after the track starts, finds all the levels at 0). Only a
+run that changes the mask of a VRC7 channel while it plays changes, at the
+switch. The conditions for behavior-changing patches apply: (i) the unmuted
+output is unchanged (checked by the nt-chiptune-player side: the SHA-256 table
+of `core/tests/test_engine_output_version.cpp`, the pinned hash of a synthetic
+VRC7 NSF in `core/tests/test_nsf_vrc7_mask_gain.cpp`, and a hash comparison
+of every track of the real VRC7 songs), (ii) the submodule-bump tripwire
+table in `core/src/hes/hes_engine.h` lists it, (iii) this entry plus the dated
+LGPL-2.1 section 2(b) notice at the top of the modified files.
+
+Files touched: `gme/Nes_Vrc7_Apu.cpp`, `gme/Nes_Vrc7_Apu.h`,
+`NTCP-MODIFICATIONS.md`.
 
 ## Known upstream bugs (not modified)
 
