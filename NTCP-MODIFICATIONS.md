@@ -1287,6 +1287,44 @@ nt-chiptune-player side, see the PR for #2452).
 
 Files touched: `gme/Nes_Namco_Apu.cpp`, `NTCP-MODIFICATIONS.md`.
 
+### 2026-12-12 -- VRC7: the per-channel path plays at the level of the optimal case (nt-chiptune-player#2486)
+
+`Nes_Vrc7_Apu::run_until()` has two output paths. When all six channels go to
+the same `Blip_Buffer` (the "optimal case") it takes `buffer [0] + buffer [1]`
+of `OPLL_calc_stereo()` as the amplitude. emu2413 puts every channel on both
+the left and the right output with `pan_fine` 1.0 (the default, never changed
+here), so `buffer [0]` and `buffer [1]` are each the sum of `ch_out [0..13]`
+(`(int16_t) (ch_out [i] * 1.0f)` is exact) and the amplitude is twice the sum
+of the channels' own outputs. As soon as one channel is muted (the outputs are
+no longer all the same buffer: `Nsf_Emu::set_voice` sends it to `mute_sink_`)
+the code takes the per-channel path, which used `ch_out [i]` as it is: half of
+the optimal case. So muting one VRC7 channel also halved all the others
+(-6 dB), against the contract that a mask leaves the other channels' output
+alone (nt-chiptune-player contract C-18).
+
+The per-channel path now uses `ch_out [i] * 2`, the same scale as the optimal
+case. The sum over the six channels of the per-channel amplitudes is then equal
+to the optimal case's amplitude (checked: with the channels 6-13 of the OPLL
+silent, which the VRC7 never sets up).
+
+Classification (ADR 0023): not an addition-only change, but the output of the
+unmuted run is bit-exact before and after (the optimal case is not touched);
+only a run with at least one VRC7 channel muted changes (its remaining channels
+now play twice as loud as before, i.e. at the level they have unmuted). The
+conditions for behavior-changing patches apply: (i) the unmuted output is
+unchanged (checked by the nt-chiptune-player side: the SHA-256 table of
+`core/tests/test_engine_output_version.cpp` and a pinned hash of a synthetic
+VRC7 NSF in `core/tests/test_nsf_vrc7_mask_gain.cpp`), (ii) the submodule-bump
+tripwire table in `core/src/hes/hes_engine.h` lists it, (iii) this entry plus
+the dated LGPL-2.1 section 2(b) notice at the top of the modified file.
+
+Not changed (noticed while checking, out of scope): switching between the two
+paths while a song plays (muting or unmuting a channel in the middle) leaves
+the level of the old path on the buffer, which decays through the buffer's
+high-pass filter (a short click). It was there before this change.
+
+Files touched: `gme/Nes_Vrc7_Apu.cpp`, `NTCP-MODIFICATIONS.md`.
+
 ## Known upstream bugs (not modified)
 
 Bugs found in upstream code during nt-chiptune-player development that this fork
