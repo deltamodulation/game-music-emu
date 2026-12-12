@@ -1,4 +1,5 @@
 // Modified 2026-09-12, 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 #include "Nes_Vrc7_Apu.h"
 
 extern "C" {
@@ -440,7 +441,11 @@ void Nes_Vrc7_Apu::run_until( blip_time_t end_time )
 				Vrc7_Osc& osc = oscs [i];
 				if ( osc.output )
 				{
-					int amp = ((OPLL *) opll)->ch_out[i];
+					// nt-chiptune-player fork change (Issue #2486): twice the channel's own output, the same
+					// scale as the optimal case above (OPLL_calc_stereo puts every channel on both L and R, pan
+					// 1.0, so buffer [0] + buffer [1] is 2 * the sum of ch_out). Without the factor the
+					// channels left sounding when another one is muted would play at half level.
+					int amp = ((OPLL *) opll)->ch_out[i] * 2;
 					int delta = amp - osc.last_amp;
 					if ( delta )
 					{
