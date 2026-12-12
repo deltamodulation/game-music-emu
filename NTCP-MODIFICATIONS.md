@@ -1890,17 +1890,20 @@ alone (nt-chiptune-player contract C-18).
 
 The per-channel path now uses `ch_out [i] * 2`, the same scale as the optimal
 case. The sum over the six channels of the per-channel amplitudes is then equal
-to the optimal case's amplitude (checked: with the channels 6-13 of the OPLL
-silent, which the VRC7 never sets up).
+to the optimal case's amplitude (checked with the channels 6-13 of the OPLL
+silent; corrected 2026-12-12, nt-chiptune-player#2510).
 
 Classification (ADR 0023): not an addition-only change, but the output of the
 unmuted run is bit-exact before and after (the optimal case is not touched);
 only a run with at least one VRC7 channel muted changes (its remaining channels
 now play twice as loud as before, i.e. at the level they have unmuted). The
 conditions for behavior-changing patches apply: (i) the unmuted output is
-unchanged (checked by the nt-chiptune-player side: the SHA-256 table of
-`core/tests/test_engine_output_version.cpp` and a pinned hash of a synthetic
-VRC7 NSF in `core/tests/test_nsf_vrc7_mask_gain.cpp`), (ii) the submodule-bump
+unchanged (checked by the nt-chiptune-player side: a pinned hash of a synthetic
+VRC7 NSF, `Nsf_Vrc7_MaskGain.UnmutedOutputIsPinned` in
+`core/tests/test_nsf_vrc7_mask_gain.cpp`, and the hashes of 27 tracks of the
+real VRC7 songs before and after; the output-version table of
+`core/tests/test_engine_output_version.cpp` has no VRC7 input, so it is not a
+ground -- corrected 2026-12-12, nt-chiptune-player#2510), (ii) the submodule-bump
 tripwire table in `core/src/hes/hes_engine.h` lists it, (iii) this entry plus
 the dated LGPL-2.1 section 2(b) notice at the top of the modified file.
 
@@ -1974,10 +1977,12 @@ song that never changes its mask is bit-exact before and after (the first
 mask, set right after the track starts, finds all the levels at 0). Only a
 run that changes the mask of a VRC7 channel while it plays changes, at the
 switch. The conditions for behavior-changing patches apply: (i) the unmuted
-output is unchanged (checked by the nt-chiptune-player side: the SHA-256 table
-of `core/tests/test_engine_output_version.cpp`, the pinned hash of a synthetic
-VRC7 NSF in `core/tests/test_nsf_vrc7_mask_gain.cpp`, and a hash comparison
-of every track of the real VRC7 songs), (ii) the submodule-bump tripwire
+output is unchanged (checked by the nt-chiptune-player side: the pinned hash of
+a synthetic VRC7 NSF, `Nsf_Vrc7_MaskGain.UnmutedOutputIsPinned` in
+`core/tests/test_nsf_vrc7_mask_gain.cpp`, and a hash comparison of all 96
+tracks, 20 seconds each, of the real VRC7 songs; the output-version table of
+`core/tests/test_engine_output_version.cpp` has no VRC7 input, so it is not a
+ground -- corrected 2026-12-12, nt-chiptune-player#2510), (ii) the submodule-bump tripwire
 table in `core/src/hes/hes_engine.h` lists it, (iii) this entry plus the dated
 LGPL-2.1 section 2(b) notice at the top of the modified files.
 
@@ -2052,6 +2057,23 @@ Files touched: `gme/Hes_Apu.h`, `gme/Hes_Apu.cpp`, `gme/Hes_Emu.h`,
 `gme/Nes_Fds_Apu.h`, `gme/Nes_Fds_Apu.cpp`, `gme/Nes_Namco_Apu.h`,
 `gme/Nes_Namco_Apu.cpp`, `gme/Nsf_Emu.h`, `gme/Nsf_Emu.cpp`,
 `NTCP-MODIFICATIONS.md`.
+
+### 2026-12-12 (follow-up): correct the grounds of condition (i) in the two VRC7 entries above (nt-chiptune-player#2510)
+
+The entries of nt-chiptune-player#2486 and #2505 gave "the SHA-256 table of
+`core/tests/test_engine_output_version.cpp`" as a check that the unmuted
+output is unchanged. The synthetic inputs of that table have no VRC7, so it
+does not watch the VRC7. Both entries now give the checks that do: the pinned
+hash of a synthetic six-channel VRC7 NSF
+(`Nsf_Vrc7_MaskGain.UnmutedOutputIsPinned`) and a hash comparison of the real
+VRC7 songs before and after (27 tracks for #2486; all 96 tracks, 20 seconds
+each, for #2505). The #2486 entry also said that the OPLL channels 6-13 are
+ones "which the VRC7 never sets up"; a song can still write the registers of
+the OPLL channels 6-8 (outside the VRC7's six channels), and the per-channel
+path leaves them out (nt-chiptune-player#2508, not fixed here), so the sentence
+now states only the condition of the check. The code is unchanged.
+
+Files touched: `NTCP-MODIFICATIONS.md`.
 
 ## Known upstream bugs (not modified)
 
