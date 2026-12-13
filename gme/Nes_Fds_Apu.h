@@ -190,6 +190,10 @@ inline Nes_Fds_Apu::Nes_Fds_Apu()
 	live_ch = -1;
 	live_freq = 0;
 	live_out = NULL;
+	// nt-chiptune-player fork addition (Issue #2529): set here as well as in reset(), so the rest
+	// bookkeeping of the live note never depends on reset() alone to be defined.
+	long_rest = false;
+	live_v6 = false;
 	osc_output( 0, NULL );
 	volume( 1.0 );
 	reset();

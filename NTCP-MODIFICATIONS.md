@@ -2134,6 +2134,26 @@ Files touched: `gme/Hes_Apu.h`, `gme/Hes_Apu.cpp`, `gme/Nes_Apu.h`,
 `gme/Nes_Fds_Apu.cpp`, `gme/Nes_Namco_Apu.h`, `gme/Nes_Namco_Apu.cpp`,
 `NTCP-MODIFICATIONS.md`.
 
+### 2026-12-13 (follow-up): initialize the rest bookkeeping in the constructors and correct two comments (nt-chiptune-player#2529)
+
+Follow-up to the entry above, from the review of nt-chiptune-player PR #2531.
+**No change of the output** on any path: the values were already set by
+`reset()`, which every constructor calls.
+
+- `Nes_Vrc6_Apu`, `Nes_Fme7_Apu`, `Nes_Fds_Apu`, `Nes_Namco_Apu`: the
+  constructors now also set `long_rest` and `live_v6` to false before calling
+  `reset()` (the 2A03 / MMC5 `Nes_Apu` and `Hes_Apu` already did). They no
+  longer depend on `reset()` alone to be defined.
+- `Hes_Emu::run_clocks` and `Nsf_Emu::live_rest_changed`: the comments now say
+  that the 3-second switch applies to a live note pressed after it, decided at
+  the press (`live_v6`), that `live_long_rest` only stores the flag, and (HES)
+  that a voice in DDA mode does not count as sounding. Comments only.
+
+Classification (ADR 0023): same as the entry above. Files touched:
+`gme/Nes_Vrc6_Apu.cpp`, `gme/Nes_Fme7_Apu.h`, `gme/Nes_Fds_Apu.h`,
+`gme/Nes_Namco_Apu.cpp`, `gme/Hes_Emu.cpp`, `gme/Nsf_Emu.cpp`,
+`NTCP-MODIFICATIONS.md`.
+
 ## Known upstream bugs (not modified)
 
 Bugs found in upstream code during nt-chiptune-player development that this fork

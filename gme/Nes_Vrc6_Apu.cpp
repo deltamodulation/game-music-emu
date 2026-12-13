@@ -32,6 +32,10 @@ Nes_Vrc6_Apu::Nes_Vrc6_Apu()
 	sink = NULL;
 	live_clear_osc();
 	memset( notes, 0, sizeof notes );
+	// nt-chiptune-player fork addition (Issue #2529): set here as well as in reset(), so the rest
+	// bookkeeping of the live note never depends on reset() alone to be defined.
+	long_rest = false;
+	live_v6 = false;
 
 	output( NULL );
 	volume( 1.0 );

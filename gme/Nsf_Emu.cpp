@@ -3,6 +3,7 @@
 // Modified 2026-12-07 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-08 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-13 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Nsf_Emu.h"
 
@@ -836,10 +837,12 @@ blargg_err_t Nsf_Emu::run_clocks( blip_time_t& duration, int )
 
 // nt-chiptune-player fork addition (Issue #2519 / ADR 0161): how long every voice of the song has
 // rested (the visualization's keyon of every row, across the 2A03 and the expansion chips, is
-// false), in emulated clocks, checked once per frame (the observation interval). After 3 seconds
-// a rest of the live note takes the largest volume of the whole run instead of the largest of its
-// last note (the chips' live_long_rest; the VRC7 and the triangle have no such rest volume). It
-// never reaches the output unless a live note is used.
+// false), in emulated clocks, checked once per frame (the observation interval). Once every voice
+// has rested for 3 seconds, a live note pressed from then on rests at the largest volume of the
+// whole run instead of the largest of its last note; the choice is made at the key press (the
+// chips' live_v6) and kept until the key is released, so the chips' live_long_rest only stores
+// the flag (Issue #2529; the VRC7 and the triangle have no such rest volume). It never reaches
+// the output unless a live note is used.
 void Nsf_Emu::live_rest_changed( int duration )
 {
 	bool any = false;

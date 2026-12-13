@@ -3,6 +3,7 @@
 // Modified 2026-09-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-04 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 // Modified 2026-12-12 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
+// Modified 2026-12-13 by nt-chiptune-player project -- see NTCP-MODIFICATIONS.md
 
 #include "Hes_Emu.h"
 
@@ -592,9 +593,12 @@ blargg_err_t Hes_Emu::run_clocks( blip_time_t& duration_, int )
 		mute_sink_.clear();
 
 	// nt-chiptune-player fork addition (Issue #2519 / ADR 0161): how long every voice has rested,
-	// in emulated clocks, checked once per frame (the observation interval); after 3 seconds a
-	// rest of the live note takes the largest volume of the whole run (Hes_Apu::live_long_rest).
-	// It never reaches the output unless a live note is used.
+	// in emulated clocks, checked once per frame (the observation interval). A voice in DDA mode
+	// does not count as sounding (Issue #2529). Once every voice has rested for 3 seconds, a live
+	// note pressed from then on rests at the largest wave-mode volume of the whole run instead of
+	// the largest of its last note; the choice is made at the key press (Hes_Apu::live_v6) and
+	// kept until the key is released, so Hes_Apu::live_long_rest only stores the flag (Issue
+	// #2529). It never reaches the output unless a live note is used.
 	if ( !apu.all_resting() )
 		rest_clocks_ = 0;
 	else if ( rest_clocks_ < long_rest_clocks )
